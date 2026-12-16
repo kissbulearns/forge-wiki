@@ -1,0 +1,22 @@
+{
+  "name": "forge-wiki",
+  "version": "0.1.0",
+  "description": "Turns product documentation into a five-stage, evidence-bound wiki with an automated, self-checking pipeline, a knowledge graph and an answering agent.",
+  "private": true,
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node esbuild.mjs --test",
+    "start": "node dist/forgewiki.cjs start",
+    "demo": "node dist/forgewiki.cjs demo"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.0"
+  }
+}

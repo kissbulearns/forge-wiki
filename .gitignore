@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-test/
+data/
+.env
+wiki.config.json
+*.log
+
+# private reference material never belongs here
+*reference-not-for-git*
+demo-data/
+.claude/
