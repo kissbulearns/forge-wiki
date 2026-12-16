@@ -202,7 +202,7 @@ const router: StepDef = {
   id: '5B',
   stage: 5,
   title: 'Issue router and debug playbooks',
-  about: 'Turns every known issue (mostly from tickets) into a route: symptom → module, page, objects involved and what the live check said about them, plus the rules to check first. One debug playbook per module; every line cites a claim.',
+  about: 'Turns every known issue the documentation states (for example a "Known issues" section or release notes) into a route: symptom → module, page, objects involved and what the live check said about them, plus the rules to check first. One debug playbook per module; every line cites a claim. Incident history is not read here: that belongs to the incident tools.',
   async run(job) {
     const S = job.ctx.store;
     const { pages, items, wd } = usable(job);
@@ -211,7 +211,7 @@ const router: StepDef = {
     const owners = fieldOwners(st, facts);
     const entries: RouteEntry[] = [];
     const objectNames = new Set([...st.objects.map((o) => o.name), ...owners.keys()]);
-    // Each known issue is routed once: from the page that holds most of the issue claims (the ticket page).
+    // Each known issue is routed once: from the page that holds most of the issue claims.
     const routed = new Set<string>();
     const issuePages = pages
       .map((p) => ({ p, issues: items.filter((i) => i.p === p && i.c.kind === 'issue').map((i) => i.c) }))
@@ -231,7 +231,8 @@ const router: StepDef = {
         id: `route-${shortId(hashValue(p.rec.id)).slice(0, 10)}`,
         module: p.rec.module,
         page: p.rec.id,
-        title: p.rec.title.replace(/^[A-Z]+-\d+:\s*/, ''),
+        // A "Known issues" section lists issues: name the route after the first one, not the section.
+        title: /known (issue|problem|limitation)s?/i.test(p.rec.title) ? mine[0].statement.split(/[:;]|\.\s/)[0].replace(/\.$/, '').slice(0, 100) : p.rec.title.replace(/^[A-Z]+-\d+:\s*/, ''),
         symptom: mine[0].statement,
         claims: mine.map((c) => c.id),
         checks: [...new Set(checks)].slice(0, 3),
@@ -259,7 +260,7 @@ const router: StepDef = {
       };
       const mine = entries.filter((e) => e.module === mod);
       const out = [`# ${mod} — debug playbook`, '', `> **Note:** match the symptom, then follow the lines under it. Built only from verified claims; the live state comes from the stage 4 check.`, '', '## Start here', ''];
-      out.push(mine.length ? `- Describe the problem in the router on the Expert tab, or scan the ${mine.length} symptom(s) below.` : '- No known issues are recorded for this module. Add resolved tickets as a source to build its router.', '');
+      out.push(mine.length ? `- Describe the problem in the router on the Expert tab, or scan the ${mine.length} symptom(s) below.` : '- The documentation states no known issues for this module. Known issues come from documents that list them, such as release notes or a "Known issues" section.', '');
       for (const e of mine) {
         out.push(`## ${e.title} — [page](page:${e.page})`, '');
         for (const c of e.claims) out.push(line(c));

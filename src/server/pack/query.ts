@@ -19,11 +19,15 @@ import { currentVersion, isRule, readPack, type Line, type ObjectCard, type Pack
  *   differences()    where the live system differs from the documents, plus what the system has undocumented
  *   impact(names)    for a planned change: what depends on these objects or fields, rules and negative cases
  *   brief(text)      one call that combines the above for a ticket's text (first step of an investigation)
+ *   customisations(client)  one client's customisations, by page and object
+ *
+ * Client scope: by default every answer is the standard product. Pass client=<name> (search, object, impact,
+ * brief) to add that client's customisations, each marked with the client. Other clients are never mixed in.
  */
 
 interface Loaded {
   manifest: PackManifest;
-  pages: { id: string; module: string; title: string; status: string; md: string; sections: { title: string; text: string }[] }[];
+  pages: { id: string; module: string; title: string; status: string; client?: string; md: string; sections: { title: string; text: string }[] }[];
   claims: Map<string, PackClaim>;
   objects: ObjectCard[];
   router: (RouteEntry & { lines: Line[]; checkLines: Line[] })[];
@@ -55,7 +59,7 @@ export function loadPack(ctx: Ctx, kbId: string, version?: string): Loaded {
         .split(/\n(?=#{1,3}\s)/)
         .map((part) => ({ title: /^#{1,3}\s+(.+)/.exec(part.trim())?.[1]?.trim() ?? get('title'), text: part.trim() }))
         .filter((x) => x.text.replace(/^#.*$/m, '').trim());
-      return { id: get('id'), module: get('module'), title: get('title'), status: get('status'), md, sections };
+      return { id: get('id'), module: get('module'), title: get('title'), status: get('status'), ...(get('client') ? { client: get('client') } : {}), md, sections };
     });
   const claims = new Map(
     (files.get('claims.jsonl') ?? '')
@@ -70,10 +74,20 @@ export function loadPack(ctx: Ctx, kbId: string, version?: string): Loaded {
   return loaded;
 }
 
-const about = (p: Loaded) => ({ product: p.manifest.kb.product, version: p.manifest.version, badge: p.manifest.badge, live: p.manifest.live.label });
+const about = (p: Loaded, client?: string) => ({ product: p.manifest.kb.product, version: p.manifest.version, badge: p.manifest.badge, live: p.manifest.live.label, scope: client ? `standard product plus ${client}'s customisations` : 'standard product' });
 
-export function search(p: Loaded, q: string, k = 6) {
-  const secs = p.pages.flatMap((pg) => pg.sections.map((s) => ({ pg, s })));
+/** Checks a requested client against the pack; "" means the standard product. */
+export function clientOf(p: Loaded, client: string | undefined): string | undefined {
+  const c = String(client ?? '').trim();
+  if (!c) return undefined;
+  const hit = (p.manifest.kb.clients ?? []).find((x) => x.toLowerCase() === c.toLowerCase());
+  if (!hit) throw new HttpError(404, `No client "${c.slice(0, 60)}" in version ${p.manifest.version}. Known: ${(p.manifest.kb.clients ?? []).join(', ') || 'none'}.`);
+  return hit;
+}
+const inScope = (owner: string | undefined, client: string | undefined) => !owner || owner === client;
+
+export function search(p: Loaded, q: string, k = 6, client?: string) {
+  const secs = p.pages.filter((pg) => inScope(pg.client, client)).flatMap((pg) => pg.sections.map((s) => ({ pg, s })));
   const scores = bm25(secs.map(({ pg, s }) => [...tokens(pg.title), ...tokens(s.title), ...tokens(s.title), ...tokens(s.text)]), tokens(q));
   const results = secs
     .map((x, i) => ({ ...x, score: scores[i] }))
@@ -84,13 +98,14 @@ export function search(p: Loaded, q: string, k = 6) {
       page: pg.id,
       title: s.title === pg.title ? pg.title : `${pg.title} › ${s.title}`,
       module: pg.module,
+      ...(pg.client ? { client: pg.client } : {}),
       snippet: s.text.slice(0, 1500),
       claims: [...s.text.matchAll(/\[\^([A-Za-z0-9_-]+)\]/g)].map((m) => m[1]).filter((id, i, a) => a.indexOf(id) === i),
       score: Math.round(score * 100) / 100,
       status: `${p.manifest.version} · ${pg.status}`,
       updatedAt: p.manifest.promotedAt,
     }));
-  return { ...about(p), results };
+  return { ...about(p, client), results };
 }
 
 export function page(p: Loaded, id: string) {
@@ -102,11 +117,27 @@ export function page(p: Loaded, id: string) {
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
-export function object(p: Loaded, name: string) {
+export function object(p: Loaded, name: string, client?: string) {
   const n = norm(name);
   const card = p.objects.find((o) => norm(o.name) === n || (o.label && norm(o.label) === n)) ?? p.objects.find((o) => norm(o.name).replace(/c$/, '') === n || norm(o.name).includes(n));
-  if (!card) return { ...about(p), found: false, name, known: p.objects.map((o) => `${o.name}${o.label ? ` (${o.label})` : ''}`) };
-  return { ...about(p), found: true, card };
+  if (!card) return { ...about(p, client), found: false, name, known: p.objects.map((o) => `${o.name}${o.label ? ` (${o.label})` : ''}`) };
+  return { ...about(p, client), found: true, card: scopedCard(card, client) };
+}
+
+/** The card for the standard product, plus the chosen client's customisations; other clients only by name. */
+function scopedCard(card: ObjectCard, client?: string) {
+  const all = card.customisations ?? [];
+  return { ...card, customisations: all.filter((c) => c.client === client), customisedFor: [...new Set(all.map((c) => c.client))].sort() };
+}
+
+/** One client's customisations: page by page, with the objects each one names. */
+export function customisations(p: Loaded, client: string) {
+  const mine = [...p.claims.values()].filter((c) => c.client === client);
+  const pages = [...new Set(mine.map((c) => c.page))].map((id) => {
+    const pg = p.pages.find((x) => x.id === id);
+    return { page: id, title: pg?.title ?? id, module: pg?.module ?? '', lines: mine.filter((c) => c.page === id).map((c) => ({ claim: c.id, text: c.statement, ...(c.condition ? { condition: c.condition } : {}) })) };
+  });
+  return { ...about(p, client), client, pages, objects: p.objects.filter((o) => (o.customisations ?? []).some((c) => c.client === client)).map((o) => o.name) };
 }
 
 /** The current statement behind claim ids, so a tool can tell whether facts it relied on still hold. */
@@ -131,7 +162,7 @@ export function differences(p: Loaded) {
 }
 
 /** For a planned change: everything the wiki knows that touches these objects or fields. */
-export function impact(p: Loaded, names: string[]) {
+export function impact(p: Loaded, names: string[], client?: string) {
   const out = names
     .map((raw) => raw.trim())
     .filter(Boolean)
@@ -147,14 +178,14 @@ export function impact(p: Loaded, names: string[]) {
       const label = field ? owner?.fields.find((f) => norm(f.name) === norm(field))?.label : owner?.label;
       const byLabel = (st: string) => !!label && label.length > 3 && new RegExp(`\\b${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(s|es)?\\b`, 'i').test(st);
       const mentions = (c: PackClaim) => c.entities.some((e) => words.includes(norm(e))) || words.some((w) => norm(c.statement).includes(w)) || (isRule(c) && byLabel(c.statement));
-      const related = [...p.claims.values()].filter(mentions);
+      const related = [...p.claims.values()].filter((c) => inScope(c.client, client) && mentions(c));
       const relatedIds = new Set(related.map((c) => c.id));
       return {
         subject,
         found: !!owner,
         object: owner?.name ?? null,
         field: field ? owner?.fields.find((f) => norm(f.name) === norm(field)) ?? { name: field, documented: [], live: 'unknown', detail: 'Not documented in the wiki.' } : null,
-        rules: related.filter(isRule).map((c) => ({ claim: c.id, text: c.statement })),
+        rules: related.filter(isRule).map((c) => ({ claim: c.id, text: c.statement, ...(c.client ? { client: c.client } : {}) })),
         automation: owner?.automation ?? [],
         negatives: p.negatives.filter((n) => relatedIds.has(n.claim) || (owner && !field && owner.negatives.some((x) => x.claim === n.claim))).map((n) => ({ scenario: n.scenario, expected: n.expected, claim: n.claim })),
         issues: p.router.filter((r) => r.objects.some((o) => words.includes(norm(o))) || r.claims.some((c) => relatedIds.has(c))).map((r) => ({ route: r.id, title: r.title })),
@@ -162,11 +193,11 @@ export function impact(p: Loaded, names: string[]) {
         live: field ? owner?.fields.find((f) => norm(f.name) === norm(field))?.live ?? 'not documented' : owner?.live ?? 'not documented',
       };
     });
-  return { ...about(p), impact: out };
+  return { ...about(p, client), impact: out };
 }
 
 /** First call of an investigation: what the wiki already knows about this ticket. */
-export function brief(p: Loaded, text: string) {
+export function brief(p: Loaded, text: string, client?: string) {
   const t = String(text ?? '').slice(0, 4000);
   const named = new Set((t.match(/\b[A-Za-z][A-Za-z0-9_]*__(c|mdt|e)\b/g) ?? []).map((x) => x));
   // Loose stems, so "attendees" finds the label "Attendee".
@@ -177,11 +208,14 @@ export function brief(p: Loaded, text: string) {
     .map((o) => ({ name: o.name, label: o.label, module: o.module, live: o.live, fields: o.fields.map((f) => `${f.name} (${f.live})`), automation: o.automation.map((a) => `${a.name}${a.kind ? ` [${a.kind}]` : ''} (${a.live})`), rules: o.rules.slice(0, 6), issues: o.issues.map((i) => i.title), negatives: o.negatives.length }));
   const diff = differences(p);
   const touch = new Set(objects.map((o) => o.name));
+  const cards = p.objects.filter((o) => touch.has(o.name));
   return {
-    ...about(p),
+    ...about(p, client),
+    customisations: client ? cards.flatMap((o) => (o.customisations ?? []).filter((c) => c.client === client).map((c) => ({ object: o.name, ...c }))) : [],
+    customisedFor: [...new Set(cards.flatMap((o) => (o.customisations ?? []).map((c) => c.client)))].sort(),
     routes: route(p, t).matches.slice(0, 2),
     objects,
-    pages: search(p, t, 4).results.map((r) => ({ page: r.page, title: r.title, module: r.module, claims: r.claims, snippet: r.snippet.slice(0, 600) })),
+    pages: search(p, t, 4, client).results.map((r) => ({ page: r.page, title: r.title, module: r.module, ...(r.client ? { client: r.client } : {}), claims: r.claims, snippet: r.snippet.slice(0, 600) })),
     differences: diff.differences.filter((d) => !touch.size || [...touch].some((o) => d.subject.startsWith(o)) || p.objects.some((o) => touch.has(o.name) && o.fields.some((f) => d.subject === f.name))),
   };
 }

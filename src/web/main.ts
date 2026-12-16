@@ -302,7 +302,7 @@ async function kbView(id: string, tab: string): Promise<View> {
   const kb = await get(`/api/kbs/${id}`);
   document.title = `${kb.name} — Forge Wiki`;
   const head = `<div class="split"><div><div class="sub small"><a data-go="#/">Knowledge bases</a> ›</div><h1>${esc(kb.name)}</h1>
-    <div class="sub">${esc(kb.product)} · ${esc(PLATFORM[kb.platform])} · ${kb.scope === 'module' ? `module ${esc(kb.modules[0])}` : `${kb.modules.length} module(s): ${esc(kb.modules.join(', '))}`}</div></div>
+    <div class="sub">${esc(kb.product)} · ${esc(PLATFORM[kb.platform])} · ${kb.scope === 'module' ? `module ${esc(kb.modules[0])}` : `${kb.modules.length} module(s): ${esc(kb.modules.join(', '))}`}${kb.clients?.length ? ` · client customisations: ${esc(kb.clients.join(', '))}` : ''}</div></div>
     <div class="toolbar">${expertBadge(kb)}${grounding(kb)}${can('editor') ? `<button class="btn pri" data-act="startRun" data-kb="${esc(id)}">Run all stages</button>` : ''}</div></div>
     <div class="tabs">${TABS.map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-go="#/kb/${esc(id)}/${k}">${esc(l)}</button>`).join('')}</div>`;
   let body: View;
@@ -356,11 +356,11 @@ function liveCard(kb: Any, conns: Any[]): string {
       <div class="err" id="formErr"></div><div class="toolbar"><button class="btn pri">Save live check</button>${sfc.length ? '' : '<span class="sub small">An administrator adds Salesforce orgs under Connections.</span>'}</div></form>` : ''}</div>`;
 }
 
-const AUTH: Record<string, string> = { official: 'Official documentation', internal: 'Internal notes (Confluence)', tickets: 'Tickets (Jira)', notes: 'Personal notes' };
+const AUTH: Record<string, string> = { official: 'Official documentation', internal: 'Internal notes (Confluence)', tickets: 'Implementation work (Jira)', notes: 'Personal notes' };
 function sourcesTab(kb: Any): View {
   const rows = kb.sourceList
     .map(
-      (s: Any) => `<tr class="${s.retired ? 'sub' : ''}"><td><span class="tag ${s.kind === 'file' ? 'blue' : s.kind === 'url' ? 'violet' : s.kind === 'confluence' ? 'green' : 'amber'}">${esc({ file: 'File', url: 'Web', confluence: 'Confluence', jira: 'Jira' }[s.kind as string])}</span>${s.origin ? ` <span class="tag amber" title="${esc(`Sent by ${s.origin.tool} as ${s.origin.ref}`)}">release note</span>` : ''}</td>
+      (s: Any) => `<tr class="${s.retired ? 'sub' : ''}"><td><span class="tag ${s.kind === 'file' ? 'blue' : s.kind === 'url' ? 'violet' : s.kind === 'confluence' ? 'green' : 'amber'}">${esc({ file: 'File', url: 'Web', confluence: 'Confluence', jira: 'Jira' }[s.kind as string])}</span>${s.origin ? ` <span class="tag amber" title="${esc(`Sent by ${s.origin.tool} as ${s.origin.ref}`)}">release note</span>` : ''}${s.client ? ` <span class="tag violet" title="A client's customisation, not the standard product">${esc(s.client)}</span>` : ''}</td>
       <td><b>${esc(s.label)}</b><div class="sub small">${esc(s.kind === 'file' ? `${s.fileName} · ${Math.round(s.size / 1024)} KB` : s.kind === 'url' ? `${s.url} · depth ${s.maxDepth}` : s.kind === 'confluence' ? `pages ${s.rootIds.join(', ')} · spaces ${s.spaces.join(', ') || 'any'} · depth ${s.maxDepth}` : s.jql)}</div></td>
       <td>${esc(s.module)}</td><td>${esc(AUTH[s.authority] ?? s.authority)}</td><td class="small">${when(s.addedAt)}</td>
       <td>${can('editor') ? `<button class="btn" data-act="retire" data-kb="${esc(kb.id)}" data-id="${esc(s.id)}" data-v="${s.retired ? 'false' : 'true'}">${s.retired ? 'Use again' : 'Retire'}</button>` : ''}</td></tr>`,
@@ -468,7 +468,8 @@ async function pagesTab(kb: Any): Promise<View> {
       <div class="toolbar">${hubs.map((h: Any) => `<button class="chip2 ${h.module === cur ? 'on' : ''}" data-go="#/kb/${esc(kb.id)}/pages?m=${esc(h.module)}">${esc(h.markdown.split('\n')[0].replace(/^# | — hub$/g, ''))}</button>`).join('')}</div></div>
       <div class="grid g2" style="margin-top:10px"><div class="card md hub">${markdown(hub.markdown)}</div>
       <div class="card md">${pb ? mapDoc(pb.markdown) : '<div class="empty">No playbook yet: stage 3 writes it.</div>'}</div></div>
-      ${gl ? `<div class="card md" style="margin-top:12px">${mapDoc(gl.markdown)}</div>` : ''}`,
+      ${gl ? `<div class="card md" style="margin-top:12px">${mapDoc(gl.markdown)}</div>` : ''}
+      ${(map.clients ?? []).map((c: Any) => `<details class="card md" style="margin-top:12px"><summary><b>${esc(c.markdown.split('\n')[0].replace(/^# /, ''))}</b> <span class="sub small">· applies to that client only</span></summary>${mapDoc(c.markdown.replace(/^# .*\n/, ''))}</details>`).join('')}`,
   };
 }
 
@@ -493,7 +494,7 @@ function answerCard(kbId: string, a: Any, open = true): string {
     <details class="gate"><summary>How it was answered</summary><div class="small">Routed to the <b>${esc(a.route.module)}</b> hub, then read ${a.route.pages.length} page(s):</div><ul class="small">${a.route.pages.map((p: Any) => `<li><a data-act="openPage" data-page="${esc(p.id)}">${esc(p.title)}</a> <span class="sub">— ${esc(p.why)}${p.score ? `, score ${p.score}` : ''}</span></li>`).join('')}</ul>
       <div class="small">${a.checks.evidence} verified claim(s) given to the ${a.provider === 'demo' ? 'demo stand-in' : 'model'}; ${a.checks.grounded} cited in the answer; ${a.checks.removed.length} line(s) removed by the citation check.</div>${a.checks.removed.length ? `<ul class="small sub">${a.checks.removed.map((r: string) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}</details>
     <div class="toolbar fbrow">${fb ? `<span class="tag ${fb.verdict === 'right' ? 'green' : fb.verdict === 'partly' ? 'amber' : 'red'}">marked ${esc(fb.verdict)} by ${esc(fb.by)}</span>${fb.note ? ` <span class="sub small">${esc(fb.note)}</span>` : ''}` : `<span class="sub small">Is this answer right?</span><input class="i" id="fbn-${esc(a.id)}" placeholder="Note (optional)" style="flex:1;min-width:140px">${['right', 'partly', 'wrong'].map((v) => `<button class="btn ${v === 'right' ? 'ok' : v === 'wrong' ? 'danger' : ''}" data-act="feedback" data-kb="${esc(kbId)}" data-id="${esc(a.id)}" data-v="${v}">${v === 'right' ? 'Right' : v === 'partly' ? 'Partly' : 'Wrong'}</button>`).join('')}`}</div>`;
-  return `<details class="card answer" ${open ? 'open' : ''}><summary><b>${esc(a.question)}</b> <span class="tag ${CONF[a.confidence]}">${esc(a.confidence)} confidence</span> <span class="sub small">${when(a.at)} · ${esc(a.user)}</span></summary>${body}</details>`;
+  return `<details class="card answer" ${open ? 'open' : ''}><summary><b>${esc(a.question)}</b> <span class="tag ${CONF[a.confidence]}">${esc(a.confidence)} confidence</span>${a.client ? ` <span class="tag violet">for ${esc(a.client)}</span>` : ''} <span class="sub small">${when(a.at)} · ${esc(a.user)}</span></summary>${body}</details>`;
 }
 
 async function askTab(kb: Any): Promise<View> {
@@ -510,6 +511,7 @@ async function askTab(kb: Any): Promise<View> {
     html: `<div class="grid askgrid"><div>
       <form class="card" data-form="ask" data-kb="${esc(kb.id)}"><h2>Ask the wiki</h2><div class="sub small">Answers use only verified claims from the live pages, with a source for every statement. Mark each answer right, partly or wrong: that is how you test the wiki.</div>
         <textarea class="i" name="question" required placeholder="e.g. How do I add attendees to an event?" style="min-height:70px;margin-top:8px"></textarea>
+        ${kb.clients?.length ? `<label class="small" style="display:block;margin-top:6px">Answer for <select class="i" name="client" style="width:auto;display:inline-block"><option value="">the standard product</option>${kb.clients.map((c: string) => `<option value="${esc(c)}">${esc(c)} (standard product + its customisations)</option>`).join('')}</select></label>` : ''}
         <div class="toolbar" style="justify-content:space-between"><div class="toolbar">${ideas.map((q) => `<button type="button" class="chip2" data-act="askIdea" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div><button class="btn pri">Ask</button></div></form>
       <div id="answer"></div>
       <h2 style="margin-top:16px">Earlier questions</h2>${asks.map((a) => answerCard(kb.id, a, false)).join('') || '<div class="empty">No questions yet.</div>'}</div>
@@ -790,7 +792,7 @@ const FORM: Record<string, (f: HTMLFormElement, data: Record<string, string>) =>
     const box = $('#answer')!;
     box.innerHTML = '<div class="card"><span class="sub">Reading the wiki…</span></div>';
     try {
-      const a = await post(`/api/kbs/${f.dataset.kb}/ask`, { question: d.question });
+      const a = await post(`/api/kbs/${f.dataset.kb}/ask`, { question: d.question, client: d.client || undefined });
       box.innerHTML = answerCard(f.dataset.kb!, a, true);
       (f.querySelector('textarea') as HTMLTextAreaElement).value = '';
     } catch (e) {
@@ -851,8 +853,9 @@ const FORM: Record<string, (f: HTMLFormElement, data: Record<string, string>) =>
   },
 };
 
-const sourceForm = (kb: string, kind: string, conns: Any[], modules: string[]) => {
+const sourceForm = (kb: string, kind: string, conns: Any[], modules: string[], clients: string[] = []) => {
   const common = `<div class="form2"><div><label class="f">Module</label><input class="i" name="module" list="mods" placeholder="e.g. Events"><datalist id="mods">${modules.map((m) => `<option value="${esc(m)}">`).join('')}</datalist></div>
+    <div><label class="f">Applies to</label><input class="i" name="client" list="clients" placeholder="Base product (leave empty) or a client name"><datalist id="clients">${clients.map((c) => `<option value="${esc(c)}">`).join('')}</datalist><div class="sub small">Name a client only for that client's customisation. Its facts get their own pages and never count as standard behaviour.</div></div>
     <div><label class="f">Authority</label><select class="i" name="authority">${Object.entries(AUTH).map(([k, v]) => `<option value="${k}" ${kind === 'confluence' && k === 'internal' ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
     <div class="full"><label class="f">Label (optional)</label><input class="i" name="label"></div></div>`;
   const connSel = `<label class="f">Connection</label><select class="i" name="connectionId" required>${conns.filter((c) => (kind === 'jira' ? c.jiraUrl : c.confluenceUrl)).map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select>${conns.some((c) => (kind === 'jira' ? c.jiraUrl : c.confluenceUrl)) ? '' : '<div class="err">No connection with a ' + (kind === 'jira' ? 'Jira' : 'Confluence') + ' URL yet — an administrator adds one under Connections.</div>'}`;
@@ -865,8 +868,8 @@ const sourceForm = (kb: string, kind: string, conns: Any[], modules: string[]) =
       <div><label class="f">Only paths starting with</label><input class="i" name="pathPrefix" placeholder="/guide/"></div></div><div class="sub small">Only the start URL's host is fetched, never anything else, including on redirects.</div>`,
     confluence: `<h2>Add Confluence pages</h2>${connSel}<div class="form2"><div><label class="f">Root page id(s)</label><input class="i" name="rootIds" required placeholder="712352749, 712352750"></div><div><label class="f">Spaces allowed</label><input class="i" name="spaces" placeholder="EVT"></div>
       <div><label class="f">Child pages how deep</label><select class="i" name="maxDepth">${[0, 1, 2, 3, 4, 5].map((n) => `<option ${n === 3 ? 'selected' : ''}>${n}</option>`).join('')}</select></div></div><div class="sub small">The page id is the number in the page URL (pageId=…). Pages outside the allowed spaces are skipped and listed.</div>`,
-    jira: `<h2>Add Jira issues</h2>${connSel}<label class="f">JQL</label><textarea class="i" name="jql" required style="min-height:70px" placeholder='project = ABC AND component = "Events" AND resolution is not EMPTY ORDER BY updated DESC'></textarea><div class="form2"><div><label class="f">At most</label><input class="i" name="max" type="number" value="100" min="1" max="500"></div></div>
-      <div class="sub small">Summary, description and comments are read (commenters' names are left out). Resolved issues become known issues and failure cases.</div>`,
+    jira: `<h2>Add Jira implementation work</h2>${connSel}<label class="f">JQL</label><textarea class="i" name="jql" required style="min-height:70px" placeholder='project = ABC AND issuetype in (Epic, Story, Task) AND component = "Events" ORDER BY updated DESC'></textarea><div class="form2"><div><label class="f">At most</label><input class="i" name="max" type="number" value="100" min="1" max="500"></div><div><label class="f">Epic link field (optional)</label><input class="i" name="epicField" placeholder="customfield_10008"></div></div>
+      <div class="sub small">Epics, stories and tasks say what was built or configured. Each epic becomes one feature page; work that is not done yet is marked planned. Summary, description and comments are read (commenters' names are left out). Incidents do not belong here.</div>`,
   };
   return `<form data-form="addSource" data-kb="${esc(kb)}"><input type="hidden" name="kind" value="${esc(kind)}">${body[kind]}${common}<div class="err" id="formErr"></div><div class="toolbar" style="justify-content:flex-end"><button type="button" class="btn" data-act="closeModal">Cancel</button><button class="btn pri">Add</button></div></form>`;
 };
@@ -894,7 +897,7 @@ const ACT: Record<string, (el: HTMLElement) => Promise<void> | void> = {
   },
   async addSource(el) {
     const [conns, kb] = await Promise.all([el.dataset.kind === 'confluence' || el.dataset.kind === 'jira' ? get('/api/connections') : Promise.resolve([]), get(`/api/kbs/${el.dataset.kb}`)]);
-    modal(sourceForm(el.dataset.kb!, el.dataset.kind!, conns, kb.modules));
+    modal(sourceForm(el.dataset.kb!, el.dataset.kind!, conns, kb.modules, kb.clients ?? []));
   },
   async retire(el) {
     await post(`/api/kbs/${el.dataset.kb}/sources/${el.dataset.id}/retire`, { retired: el.dataset.v === 'true' });

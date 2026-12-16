@@ -126,7 +126,7 @@ export function routes(r: Router, ctx: Ctx): void {
     getKb(ctx, q.params[0]);
     return S.list(kbPath(q.params[0], 'pages')).map((id) => {
       const p = S.readJson<PageRecord>(kbPath(q.params[0], 'pages', id, 'page.json'));
-      return { id: p.id, title: p.title, module: p.module, kind: p.kind, activeRevision: p.activeRevision ?? null, revisions: p.revisions.length, claims: p.revisions.find((x) => x.id === p.activeRevision)?.claims ?? 0 };
+      return { id: p.id, title: p.title, module: p.module, kind: p.kind, client: p.client ?? null, activeRevision: p.activeRevision ?? null, revisions: p.revisions.length, claims: p.revisions.find((x) => x.id === p.activeRevision)?.claims ?? 0 };
     });
   });
   r.add('GET', '/api/kbs/:kb/pages/:page', (q) => {
@@ -187,9 +187,9 @@ export function routes(r: Router, ctx: Ctx): void {
     const kbId = q.params[0];
     getKb(ctx, kbId);
     const a = S.readJson<any>(kbPath(kbId, 'active', 'stage3.json'), null);
-    if (!a) return { active: null, playbooks: [], glossaries: [] };
+    if (!a) return { active: null, playbooks: [], glossaries: [], clients: [] };
     const dir = (d: string) => S.list(kbPath(kbId, 'map', a.wave, d)).map((f) => ({ module: f.replace(/\.md$/, ''), markdown: S.readText(kbPath(kbId, 'map', a.wave, d, f)) }));
-    return { active: a, playbooks: dir('playbooks'), glossaries: dir('glossary'), gaps: S.lines<Gap>(kbPath(kbId, 'map', a.wave, 'gaps.jsonl')) };
+    return { active: a, playbooks: dir('playbooks'), glossaries: dir('glossary'), clients: dir('clients'), gaps: S.lines<Gap>(kbPath(kbId, 'map', a.wave, 'gaps.jsonl')) };
   });
 
   // ---------------------------------------------------------------- deep (stage 4) + live check
@@ -275,7 +275,7 @@ export function routes(r: Router, ctx: Ctx): void {
   });
 
   // ---------------------------------------------------------------- ask the wiki
-  r.add('POST', '/api/kbs/:kb/ask', (q) => ask(ctx, q.params[0], q.body?.question, q.user.username));
+  r.add('POST', '/api/kbs/:kb/ask', (q) => ask(ctx, q.params[0], q.body?.question, q.user.username, { client: q.body?.client }));
   r.add('GET', '/api/kbs/:kb/asks', (q) => listAsks(ctx, q.params[0]));
   r.add('POST', '/api/kbs/:kb/asks/:id/feedback', (q) => {
     getKb(ctx, q.params[0]);
@@ -365,13 +365,19 @@ export function routes(r: Router, ctx: Ctx): void {
     }, { public: true });
   const arg = (q: { url: URL }, n: string, max = 2000) => String(q.url.searchParams.get(n) ?? '').slice(0, max);
   agent('manifest', (p) => p.manifest);
-  agent('search', (p, q) => pack.search(p, arg(q, 'q'), Number(arg(q, 'k', 3)) || 6));
+  const cl = (p: Parameters<typeof pack.clientOf>[0], q: any) => pack.clientOf(p, arg(q, 'client', 60));
+  agent('search', (p, q) => pack.search(p, arg(q, 'q'), Number(arg(q, 'k', 3)) || 6, cl(p, q)));
   agent('page/:id', (p, q) => pack.page(p, q.params[1]));
-  agent('object/:name', (p, q) => pack.object(p, q.params[1]));
+  agent('object/:name', (p, q) => pack.object(p, q.params[1], cl(p, q)));
   agent('route', (p, q) => pack.route(p, arg(q, 'text')));
   agent('differences', (p) => pack.differences(p));
-  agent('impact', (p, q) => pack.impact(p, arg(q, 'names').split(',')));
-  agent('brief', (p, q) => pack.brief(p, arg(q, 'text', 4000)));
+  agent('impact', (p, q) => pack.impact(p, arg(q, 'names').split(','), cl(p, q)));
+  agent('brief', (p, q) => pack.brief(p, arg(q, 'text', 4000), cl(p, q)));
+  agent('customisations', (p, q) => {
+    const c = cl(p, q);
+    if (!c) throw new HttpError(400, 'Name the client: customisations?client=<name>. The manifest lists them (kb.clients).');
+    return pack.customisations(p, c);
+  });
   agent('claims', (p, q) => pack.claims(p, arg(q, 'ids', 20000).split(',')));
   // Release notes in: a notes token (fwn_) or a signed-in editor. Becomes a source for the next wave.
   r.add('POST', '/api/pack/v1/:kb/notes', (q) => {

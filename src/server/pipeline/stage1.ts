@@ -91,7 +91,7 @@ const discover: StepDef = {
     for (const [i, s] of sources.entries()) {
       job.checkPause();
       job.lane(i, { status: 'working' });
-      const base = { sourceId: s.id, module: s.module, authority: s.authority };
+      const base = { sourceId: s.id, module: s.module, authority: s.authority, ...(s.client ? { client: s.client } : {}) };
       const before = cands.length;
       const problems: string[] = [];
       try {
@@ -128,12 +128,15 @@ const discover: StepDef = {
           for (const p of t.pages) add({ ...base, kind: 'confluence', locator: p.id, title: p.title, revisionHint: `v${p.version}`, parent: p.parentId, mime: 'text/html' });
           for (const p of t.problems) problems.push(`page ${p.id}: ${p.reach}`);
         } else if (s.kind === 'jira') {
-          const r = await jiraSearch(job.ctx, s.connectionId, s.jql, s.max);
+          const r = await jiraSearch(job.ctx, s.connectionId, s.jql, s.max, s.epicField);
           if (r.reach !== 'reachable') problems.push(`JQL search: ${r.reach}`);
           for (const it of r.issues) {
             const id = identity('candidate', { sourceId: s.id, locator: it.key }).id;
             job.ctx.store.write(job.w('scratch', `${id}.md`), it.markdown);
-            add({ ...base, kind: 'jira', locator: it.key, title: `${it.key}: ${it.summary}`, revisionHint: it.updated, scratch: job.w('scratch', `${id}.md`), mime: 'text/markdown' });
+            // One feature per epic; an epic, or work outside any epic, is its own feature.
+            const featureKey = /^epic$/i.test(it.type) ? it.key : (it.epic ?? it.key);
+            const feature = { key: featureKey, title: featureKey === it.key ? it.summary : (r.epics.get(featureKey) ?? featureKey) };
+            add({ ...base, kind: 'jira', locator: it.key, title: `${it.key}: ${it.summary}`, revisionHint: it.updated, scratch: job.w('scratch', `${id}.md`), mime: 'text/markdown', work: { key: it.key, type: it.type, status: it.status, done: it.done, feature, fixVersions: it.fixVersions } });
           }
         }
         job.lane(i, { status: problems.length && cands.length === before ? 'failed' : 'done', detail: `${cands.length - before} document(s)${problems.length ? `, ${problems.length} problem(s)` : ''}` });
@@ -164,7 +167,7 @@ const triage: StepDef = {
     const seen = new Set<string>();
     const rows: Triage[] = cands.map((c) => {
       const fmt = formatOf(c.locator, c.mime);
-      const evidence_type: Triage['evidence_type'] = c.kind === 'jira' ? 'ticket' : fmt === 'xlsx' || fmt === 'csv' ? 'sheet' : fmt === 'image' ? 'screenshot' : c.authority === 'notes' ? 'notes' : 'guide';
+      const evidence_type: Triage['evidence_type'] = c.kind === 'jira' ? 'work' : fmt === 'xlsx' || fmt === 'csv' ? 'sheet' : fmt === 'image' ? 'screenshot' : c.authority === 'notes' ? 'notes' : 'guide';
       const dup = seen.has(c.locator.toLowerCase());
       seen.add(c.locator.toLowerCase());
       return { candidateId: c.id, publisher_authority: c.authority, evidence_type, applicability_status: 'applicable', capture_eligibility: dup ? 'skip' : 'capture', reason: dup ? 'duplicate of another document in this wave' : undefined };
@@ -273,7 +276,7 @@ const normalizeStep: StepDef = {
         if (i < 60) job.lane(i, { status: 'done', detail: `${sections.length} section(s)${scan.quarantined.length ? `, ${scan.quarantined.length} line(s) quarantined` : ''}` });
       }
       const docTitle = cand.kind === 'jira' ? cand.title : (sections[0]?.title ?? cand.title);
-      for (const s of sections) refs.push({ ref: `${env.id}#${s.key}`, normalizationId: env.id, captureId: cap.captureId, sourceId: cap.sourceId, candidateId: cand.id, module: cand.module, authority: cand.authority, evidenceType: triage.get(cand.id)?.evidence_type ?? 'guide', docTitle, key: s.key, level: s.level, title: s.title, trail: s.trail, slug: s.slug, chars: s.chars, hash: hashBytes(s.body) });
+      for (const s of sections) refs.push({ ref: `${env.id}#${s.key}`, normalizationId: env.id, captureId: cap.captureId, sourceId: cap.sourceId, candidateId: cand.id, module: cand.module, authority: cand.authority, evidenceType: triage.get(cand.id)?.evidence_type ?? 'guide', docTitle, key: s.key, level: s.level, title: s.title, trail: s.trail, slug: s.slug, chars: s.chars, hash: hashBytes(s.body), ...(cand.client ? { client: cand.client } : {}), ...(cand.work ? { work: cand.work } : {}) });
     });
     refs.sort((a, b) => a.ref.localeCompare(b.ref, 'en', { numeric: true }));
     job.ctx.store.writeLines(reg(job, 'sections'), refs);
@@ -321,17 +324,29 @@ const admit: StepDef = {
 
 /** Navigation-only sections: structure, not knowledge. */
 const NAV = new Set(['see-also', 'related-topics', 'related-links', 'in-this-section', 'contents', 'table-of-contents']);
-const GENERIC = new Set(['overview', 'introduction', 'prerequisites', 'before-you-begin', 'notes', 'summary', 'see-also', 'description', 'comments', 'steps', 'procedure', 'example', 'examples', 'related-topics', 'considerations', 'limitations', 'document']);
+const GENERIC = new Set(['overview', 'introduction', 'prerequisites', 'before-you-begin', 'notes', 'summary', 'see-also', 'description', 'comments', 'steps', 'procedure', 'example', 'examples', 'related-topics', 'considerations', 'limitations', 'known-issues', 'document']);
 
-/** Which page a section belongs to. Same-titled sections of one module (from different sources) share a page. */
+/**
+ * Which page a section belongs to. Same-titled sections of one module (from different sources) share a page.
+ * Jira work goes to one page per feature (its epic). A client's material gets pages of its own, so a
+ * customisation never mixes into a base-product page.
+ */
 export function pageKey(r: SectionRef): { id: string; title: string; kind: PagePlan['kind'] } {
+  const k = basePageKey(r);
+  if (!r.client) return k;
+  return { id: `${slugify(r.module)}--${slugify(r.client)}--${k.id.split('--').slice(1).join('--')}`, title: `${k.title} (${r.client})`, kind: k.kind };
+}
+function basePageKey(r: SectionRef): { id: string; title: string; kind: PagePlan['kind'] } {
   const mod = slugify(r.module);
-  if (r.evidenceType === 'ticket') return { id: `${mod}--issue-${slugify(r.docTitle.split(':')[0])}`, title: r.docTitle, kind: 'issue' };
+  if (r.work) return { id: `${mod}--feature-${slugify(r.work.feature.key)}`, title: `${r.work.feature.title} (${r.work.feature.key})`, kind: 'feature' };
   if (r.level === 1) return { id: `${mod}--${slugify(r.title)}`, title: r.title, kind: r.evidenceType === 'screenshot' ? 'screen' : r.evidenceType === 'sheet' ? 'sheet' : 'concept' };
   const generic = GENERIC.has(r.slug);
   const title = generic ? `${r.trail[r.trail.length - 2] ?? r.docTitle} — ${r.title}` : r.title;
   return { id: `${mod}--${slugify(title)}`, title, kind: r.evidenceType === 'sheet' ? 'sheet' : r.evidenceType === 'screenshot' ? 'screen' : 'concept' };
 }
+
+/** Work that is not delivered yet: its facts are kept, marked planned, never stated as how things are. */
+const plannedCondition = (r: SectionRef) => (r.work && !r.work.done ? `planned in ${r.work.key} (${r.work.status}), not delivered yet` : undefined);
 
 // ---------------------------------------------------------------- 1G claims
 
@@ -359,7 +374,7 @@ const claimsStep: StepDef = {
         // A redacted secret is evidence of redaction, not knowledge.
         if (/\[REDACTED|\[quarantined line\]/.test(`${c.statement} ${c.quote}`)) continue;
         const env = identity('claim', { section: r.hash, quote: String(c.quote), statement: String(c.statement) });
-        const claim: Claim = { id: `c${env.id.slice(0, 10)}`, sectionRef: r.ref, module: r.module, statement: redact(String(c.statement)).slice(0, 600), quote: String(c.quote).slice(0, 400), kind: (['fact', 'step', 'setting', 'rule', 'limit', 'issue'].includes(c.kind) ? c.kind : 'fact') as Claim['kind'], entities: (Array.isArray(c.entities) ? c.entities : []).filter((e) => e?.name).slice(0, 12).map((e) => ({ name: String(e.name).slice(0, 80), kind: String(e.kind ?? 'term').slice(0, 20) })) };
+        const claim: Claim = { id: `c${env.id.slice(0, 10)}`, sectionRef: r.ref, module: r.module, ...(r.client ? { client: r.client } : {}), statement: redact(String(c.statement)).slice(0, 600), quote: String(c.quote).slice(0, 400), kind: (['fact', 'step', 'setting', 'rule', 'limit', 'issue'].includes(c.kind) ? c.kind : 'fact') as Claim['kind'], entities: (Array.isArray(c.entities) ? c.entities : []).filter((e) => e?.name).slice(0, 12).map((e) => ({ name: String(e.name).slice(0, 80), kind: String(e.kind ?? 'term').slice(0, 20) })) };
         job.ctx.store.append(reg(job, 'claim_plan'), claim);
         n++;
       }
@@ -376,7 +391,8 @@ const claimsStep: StepDef = {
     for (const c of claims) {
       const r = refMap.get(c.sectionRef)!;
       if (!bodies.has(r.ref)) bodies.set(r.ref, sectionBody(job, r));
-      support.set(c.id, quoteFound(c.quote, bodies.get(r.ref)!) ? { claimId: c.id, status: 'supported', reason: 'quote found verbatim in the section' } : { claimId: c.id, status: 'unsupported', reason: 'quote not found in the section — claim not usable' });
+      const planned = plannedCondition(r);
+      support.set(c.id, !quoteFound(c.quote, bodies.get(r.ref)!) ? { claimId: c.id, status: 'unsupported', reason: 'quote not found in the section — claim not usable' } : planned ? { claimId: c.id, status: 'conditional', reason: 'from implementation work that is not done', condition: planned } : { claimId: c.id, status: 'supported', reason: 'quote found verbatim in the section' });
     }
 
     // G2 — contradictions between sources, per page topic.
@@ -391,7 +407,8 @@ const claimsStep: StepDef = {
       for (const f of found) {
         const a = cs.find((c) => c.id === f.a);
         const b = cs.find((c) => c.id === f.b);
-        if (!a || !b || a.id === b.id || refMap.get(a.sectionRef)!.sourceId === refMap.get(b.sectionRef)!.sourceId) continue;
+        // A client's customisation differing from the base product is not a contradiction: it is the customisation.
+        if (!a || !b || a.id === b.id || refMap.get(a.sectionRef)!.sourceId === refMap.get(b.sectionRef)!.sourceId || (a.client ?? '') !== (b.client ?? '')) continue;
         const key = [a.id, b.id].sort().join('|');
         const d = decisions[key];
         contradictions.push({ id: `x-${shortId(hashValue(key)).slice(0, 10)}`, a: a.id, b: b.id, topic, explanation: String(f.explanation ?? '').slice(0, 400), status: d ? 'decided' : 'open', decision: d });
@@ -400,6 +417,7 @@ const claimsStep: StepDef = {
     for (const x of contradictions) {
       if (x.status === 'open') {
         for (const id of [x.a, x.b]) support.set(id, { claimId: id, status: 'conditional', reason: 'sources disagree', condition: 'sources disagree' });
+        // (a planned claim that is also disputed is shown as disputed: both need a person's eye)
       } else if (x.decision!.keep === 'both') {
         for (const id of [x.a, x.b]) support.set(id, { claimId: id, status: 'conditional', reason: 'reviewer: both valid in different contexts', condition: x.decision!.note || 'depends on context' });
       } else {
@@ -424,6 +442,8 @@ export interface PageRecord {
   module: string;
   title: string;
   kind: PagePlan['kind'];
+  /** A client's customisation page; absent for the base product. */
+  client?: string;
   activeRevision?: string;
   activeWave?: string;
   revisions: { id: string; wave: string; at: string; status: 'candidate' | 'published' | 'superseded' | 'rejected'; claims: number }[];
@@ -463,12 +483,12 @@ const pagesStep: StepDef = {
       const ids = usableBySection.get(r.ref) ?? [];
       if (ids.length) {
         const k = pageKey(r);
-        const p = plans.get(k.id) ?? { pageId: k.id, module: r.module, title: k.title, kind: k.kind, sectionRefs: [], claimIds: [] };
+        const p = plans.get(k.id) ?? { pageId: k.id, module: r.module, title: k.title, kind: k.kind, ...(r.client ? { client: r.client } : {}), sectionRefs: [], claimIds: [] };
         p.sectionRefs.push(r.ref);
         p.claimIds.push(...ids);
         plans.set(k.id, p);
         coverage.push({ ref: r.ref, title: r.title, mappedTo: k.id, how: 'page' });
-      } else if ((r.chars < 25 && (hasChildren(r) || r.level === 1)) || NAV.has(r.slug) || (r.evidenceType === 'ticket' && r.level === 1 && hasChildren(r))) coverage.push({ ref: r.ref, title: r.title, mappedTo: 'structure', how: 'structure' });
+      } else if ((r.chars < 25 && (hasChildren(r) || r.level === 1)) || NAV.has(r.slug) || (r.evidenceType === 'work' && r.level === 1 && hasChildren(r))) coverage.push({ ref: r.ref, title: r.title, mappedTo: 'structure', how: 'structure' });
       else {
         const g: Gap = { id: `gap-${shortId(hashValue(r.ref)).slice(0, 10)}`, kind: r.chars < 25 ? 'thin_section' : 'no_claims', ref: r.ref, title: `${r.docTitle} › ${r.trail.join(' › ')}`, detail: r.chars < 25 ? 'The section has almost no text in the source.' : 'No claim from this section could be verified against its text.' };
         gaps.push(g);
@@ -529,8 +549,8 @@ const pagesStep: StepDef = {
       }
       const disputed = input.claims.some((c) => c.disputed && result!.cited.has(c.id));
       const srcLabels = [...new Set(p.sectionRefs.map((r) => sources.get(refMap.get(r)!.sourceId) ?? 'source'))];
-      const front = ['---', `id: ${p.pageId}`, `title: ${JSON.stringify(p.title)}`, `module: ${JSON.stringify(p.module)}`, `kind: ${p.kind}`, `wave: ${job.run.id}`, 'status: unreviewed', `evidence: ${job.kb.platform === 'other' ? 'documentation-only' : 'documentation'}`, `sources: ${JSON.stringify(srcLabels)}`, '---', ''].join('\n');
-      const banner = `> **Draft — built from ${srcLabels.length} source(s) and checked by code; not yet reviewed by a person.**${disputed ? ' Some statements are disputed between sources (marked "sources disagree").' : ''}\n\n`;
+      const front = ['---', `id: ${p.pageId}`, `title: ${JSON.stringify(p.title)}`, `module: ${JSON.stringify(p.module)}`, `kind: ${p.kind}`, ...(p.client ? [`client: ${JSON.stringify(p.client)}`] : []), `wave: ${job.run.id}`, 'status: unreviewed', `evidence: ${job.kb.platform === 'other' ? 'documentation-only' : 'documentation'}`, `sources: ${JSON.stringify(srcLabels)}`, '---', ''].join('\n');
+      const banner = `> **Draft — built from ${srcLabels.length} source(s) and checked by code; not yet reviewed by a person.**${disputed ? ' Some statements are disputed between sources (marked "sources disagree").' : ''}\n\n${p.client ? `> **Note:** applies to **${p.client}** only. This is that client's customisation, not standard product behaviour.\n\n` : ''}${p.kind === 'feature' ? `> **Note:** built from implementation work in Jira. Statements from work that is not done yet are marked planned.\n\n` : ''}`;
       const body = result.markdown.trim();
       const md = `${front}${body.startsWith('# ') ? body.replace(/\n/, `\n\n${banner}`) : `# ${p.title}\n\n${banner}${body}`}\n\n${footnotes(result.cited, claims, refMap, (id) => sources.get(id) ?? id)}\n`;
       const rev = shortId(hashBytes(md));
@@ -538,7 +558,7 @@ const pagesStep: StepDef = {
       job.ctx.store.writeOnce(`${pagePath}/revisions/${rev}.md`, md);
       const rec = job.ctx.store.readJson<PageRecord>(`${pagePath}/page.json`, { id: p.pageId, module: p.module, title: p.title, kind: p.kind, revisions: [] });
       if (!rec.revisions.some((x) => x.id === rev)) rec.revisions.push({ id: rev, wave: job.run.id, at: new Date().toISOString(), status: 'candidate', claims: result.cited.size });
-      Object.assign(rec, { title: p.title, module: p.module, kind: p.kind });
+      Object.assign(rec, { title: p.title, module: p.module, kind: p.kind, client: p.client });
       job.ctx.store.writeJson(`${pagePath}/page.json`, rec);
       job.ctx.store.append(reg(job, 'drafts'), { pageId: p.pageId, revision: rev, removed: result.removed.length, cited: result.cited.size });
       if (i < 80) job.lane(i, { status: 'done', detail: `${result.cited.size} claim(s) cited${result.removed.length ? `, ${result.removed.length} line(s) removed` : ''}` });

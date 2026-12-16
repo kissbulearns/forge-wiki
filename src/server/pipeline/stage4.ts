@@ -8,7 +8,7 @@ import { mapLimit } from '../util/misc';
 import { enforceCitations, gate, overclaims, VALIDATOR } from './gates';
 import type { Job, StepDef } from './run';
 import { footnotes } from './stage1';
-import { activePages, strip, waveData, type ActivePage, type Concept } from './stage3';
+import { basePages, strip, waveData, type ActivePage, type Concept } from './stage3';
 import type { Check, Claim, Edge, Gap, SectionRef } from './types';
 
 /**
@@ -82,8 +82,9 @@ export interface PlaneScore {
 }
 
 /** The claims on the live pages that a stage may build on (not unsupported). */
+/** Verified claims of the base-product pages: stages 4 and 5 describe the product, not one client's customisation. */
 export function usable(job: Job) {
-  const pages = activePages(job);
+  const pages = basePages(job);
   const wd = waveData(job);
   const items: { c: Claim; p: ActivePage }[] = [];
   for (const p of pages) {
@@ -195,7 +196,10 @@ export function buildStructure(job: Job): Structure {
       const fc = fieldClaims.get(f) ?? { module: p.rec.module, claims: [], page: p.rec.id };
       if (!fc.claims.includes(c.id)) fc.claims.push(c.id);
       fieldClaims.set(f, fc);
-      if (objs.length === 1) {
+      // A custom metadata type holds settings: a record field named next to it ("compares LE_Budget__c with
+      // LE_Threshold__mdt") is not its field unless the text says so ("LE_Value__c on LE_Threshold__mdt").
+      const settingOwner = objs.length === 1 && /__mdt$/.test(objs[0]) && !new RegExp(`${esc(f)}[^.]{0,40}\\b(on|of|in)\\b[^.]{0,20}${esc(objs[0])}`).test(c.statement);
+      if (objs.length === 1 && !settingOwner) {
         const o = obj(objs[0], p.rec.module);
         const ex = o.fields.find((x) => x.name === f);
         if (ex) ex.claims.push(c.id);

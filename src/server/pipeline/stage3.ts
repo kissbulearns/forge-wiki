@@ -54,6 +54,14 @@ export function activePages(job: Job): ActivePage[] {
     });
 }
 
+/**
+ * Base-product pages only. Glossaries, enriched pages, playbooks and everything in stages 4 and 5 describe the
+ * product itself; a client's customisation pages stay out of them and get their own customisation list (3C).
+ */
+export function basePages(job: Job): ActivePage[] {
+  return activePages(job).filter((p) => !p.rec.client);
+}
+
 /** Claims, support and sections of one wave (cached per job). */
 export function waveData(job: Job) {
   const cache = new Map<string, { claims: Map<string, Claim>; support: Map<string, Support>; refs: Map<string, SectionRef> }>();
@@ -100,7 +108,7 @@ const concepts: StepDef = {
   about: 'Every object, field, role and term found in the claims gets one home page (where it is described most) and a cited one-line definition. One glossary per module.',
   async run(job) {
     const S = job.ctx.store;
-    const pages = activePages(job);
+    const pages = basePages(job);
     const byId = new Map(pages.map((p) => [p.rec.id, p]));
     const wd = waveData(job);
     const ents = S.readJson<{ id: string; label: string; kind: string; module: string; pages: string[] }[]>(job.k('graph', graphWave(job), 'entities.json'), []);
@@ -155,7 +163,7 @@ const thinPages: StepDef = {
   about: 'Sub-agents enrich pages with too little on them, using only claims already verified elsewhere that mention the same objects. Pages that mix many topics and duplicate titles are listed for a person to split.',
   async run(job) {
     const S = job.ctx.store;
-    const pages = activePages(job);
+    const pages = basePages(job);
     const wd = waveData(job);
     const gaps: Gap[] = [];
     const sources = new Map(listSources(job.ctx, job.kb.id).map((s) => [s.id, s.label]));
@@ -184,7 +192,7 @@ const thinPages: StepDef = {
       const terms = new Set(own.flatMap((c) => c.entities.map((e) => squash(e.name))));
       const titleWords = new Set(squash(p.rec.title).split(/[^a-z0-9_]+/).filter((x) => x.length > 4));
       const extras = [...w.claims.values()]
-        .filter((c) => !p.cited.includes(c.id) && c.module === p.rec.module && w.support.get(c.id)?.status === 'supported')
+        .filter((c) => !p.cited.includes(c.id) && c.module === p.rec.module && !c.client && w.support.get(c.id)?.status === 'supported')
         .map((c) => ({ c, score: c.entities.filter((e) => terms.has(squash(e.name))).length * 2 + [...titleWords].filter((t) => squash(c.statement).includes(t)).length }))
         .filter((x) => x.score >= 2)
         .sort((a, b) => b.score - a.score || a.c.id.localeCompare(b.c.id))
@@ -237,7 +245,7 @@ const playbooks: StepDef = {
   about: 'One short playbook per module: common tasks step by step, the rules and limits to remember, known issues, and the open questions the wiki cannot answer yet. Every fact is a cited claim.',
   async run(job) {
     const S = job.ctx.store;
-    const pages = activePages(job);
+    const pages = basePages(job);
     const wd = waveData(job);
     const sources = new Map(listSources(job.ctx, job.kb.id).map((s) => [s.id, s.label]));
     const modules = [...new Set(pages.map((p) => p.rec.module))].sort();
@@ -263,7 +271,7 @@ const playbooks: StepDef = {
         const w = wd(p.rec.activeWave!);
         return p.cited.map((c) => w.claims.get(c)).filter((c): c is Claim => !!c && kinds.includes(c.kind) && w.support.get(c.id)?.status !== 'unsupported');
       };
-      const lines = [`# ${mod} — playbook`, '', `> **Note:** how to work with ${mod} using this wiki. Built only from claims the wiki has verified; open questions are listed at the end.`, '', '## Start here', '', `- Open the ${mod} hub first, then only the pages you need.`, `- Each number in a page leads to the exact sentence in the source.`, ''];
+      const lines = [`# ${mod} — playbook`, '', `> **Note:** how to work with ${mod} using this wiki. Built only from claims the wiki has verified; open questions are listed at the end.${job.kb.clients?.length ? ' Standard product behaviour only: client customisations are listed per client.' : ''}`, '', '## Start here', '', `- Open the ${mod} hub first, then only the pages you need.`, `- Each number in a page leads to the exact sentence in the source.`, ''];
       const tasks = mp.map((p) => ({ p, steps: ofKind(p, ['step']) })).filter((x) => x.steps.length);
       if (tasks.length) {
         lines.push('## Common tasks', '');
@@ -296,7 +304,34 @@ const playbooks: StepDef = {
       S.write(m(job, 'playbooks', `${slugify(mod)}.md`), `${lines.join('\n')}\n\n${footnotes(cited, claims, refs, (id) => sources.get(id) ?? id)}\n`);
       total += cited.size;
     }
-    return { summary: `${modules.length} playbook(s), ${total} cited claim(s)`, counts: { playbooks: modules.length, claims: total } };
+    // One customisation list per client: what differs from the base product, page by page, every line cited.
+    const clientPages = activePages(job).filter((p) => p.rec.client);
+    const clients = [...new Set(clientPages.map((p) => p.rec.client!))].sort();
+    for (const client of clients) {
+      const cited = new Set<string>();
+      const claims = new Map<string, Claim>();
+      const refs = new Map<string, SectionRef>();
+      const lines = [`# ${client} — customisations`, '', `> **Note:** what is configured or built for ${client} on top of the base product. These statements apply to ${client} only. They are not checked against the live system unless that system is ${client}'s own.`, ''];
+      for (const mod of [...new Set(clientPages.filter((p) => p.rec.client === client).map((p) => p.rec.module))].sort()) {
+        lines.push(`## ${mod}`, '');
+        for (const p of clientPages.filter((x) => x.rec.client === client && x.rec.module === mod).sort((a, b) => a.rec.title.localeCompare(b.rec.title))) {
+          const w = wd(p.rec.activeWave!);
+          const cs = p.cited.map((id) => w.claims.get(id)).filter((c): c is Claim => !!c && w.support.get(c.id)?.status !== 'unsupported');
+          if (!cs.length) continue;
+          lines.push(`### [${p.rec.title}](page:${p.rec.id})`, '');
+          for (const c of cs.slice(0, 12)) {
+            claims.set(c.id, c);
+            refs.set(c.sectionRef, w.refs.get(c.sectionRef)!);
+            cited.add(c.id);
+            const cond = w.support.get(c.id)?.condition;
+            lines.push(`- ${c.statement}${cond ? ` (${cond})` : ''} [^${c.id}]`);
+          }
+          lines.push('');
+        }
+      }
+      S.write(m(job, 'clients', `${slugify(client)}.md`), `${lines.join('\n')}\n\n${footnotes(cited, claims, refs, (id) => sources.get(id) ?? id)}\n`);
+    }
+    return { summary: `${modules.length} playbook(s), ${total} cited claim(s)${clients.length ? `; customisation list for ${clients.length} client(s)` : ''}`, counts: { playbooks: modules.length, claims: total, clients: clients.length } };
   },
 };
 
@@ -367,7 +402,7 @@ const gate3: StepDef = {
     const extra: string[] = [];
     const known = new Set(live.map((p) => p.r.id));
     const allClaims = new Set(live.flatMap((p) => [...wd(p.wave).claims.keys()]));
-    for (const dir of ['glossary', 'playbooks'])
+    for (const dir of ['glossary', 'playbooks', 'clients'])
       for (const f of S.list(m(job, dir))) {
         const md = S.readText(m(job, dir, f));
         const defs = new Set([...md.matchAll(/^\[\^([A-Za-z0-9_-]+)\]:/gm)].map((x) => x[1]));
@@ -380,7 +415,7 @@ const gate3: StepDef = {
         const oc = overclaims(strip(md));
         if (oc.length) wording.push(`${dir}/${f}: ${oc.join(', ')}`);
       }
-    add({ id: 'map', label: 'Glossaries and playbooks cite verified claims and link to live pages only', ok: !extra.length, severity: 'fail', detail: `${extra.length} problem(s)`, items: extra });
+    add({ id: 'map', label: 'Glossaries, playbooks and client customisation lists cite verified claims and link to live pages only', ok: !extra.length, severity: 'fail', detail: `${extra.length} problem(s)`, items: extra });
     add({ id: 'wording', label: 'No over-claims anywhere in the map', ok: !wording.length, severity: 'fail', detail: `${wording.length} file(s)`, items: wording });
     // Gaps: named, not hidden.
     const pageGaps = S.lines<Gap>(m(job, 'page_gaps.jsonl'));

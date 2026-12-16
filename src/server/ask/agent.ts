@@ -52,6 +52,7 @@ interface LivePage {
   id: string;
   title: string;
   module: string;
+  client?: string;
   wave: string;
   claims: string[];
   text: string;
@@ -59,6 +60,8 @@ interface LivePage {
 export interface AskRecord {
   id: string;
   question: string;
+  /** Answered for this client (base product plus its customisations); absent: the base product only. */
+  client?: string;
   at: string;
   user: string;
   provider: string;
@@ -72,8 +75,10 @@ export interface AskRecord {
 }
 
 /** save=false: trial questions of stage 5 (not added to the people's question history). */
-export async function ask(ctx: Ctx, kbId: string, question: string, user: string, opts: { save?: boolean; brain?: Brain } = {}): Promise<AskRecord> {
+export async function ask(ctx: Ctx, kbId: string, question: string, user: string, opts: { save?: boolean; brain?: Brain; client?: string } = {}): Promise<AskRecord> {
   const kb = getKb(ctx, kbId);
+  const client = String(opts.client ?? '').trim() || undefined;
+  if (client && !(kb.clients ?? []).includes(client)) throw new HttpError(400, 'No such client in this knowledge base.');
   const S = ctx.store;
   const q = String(question ?? '').trim().slice(0, 1000);
   if (q.length < 3) throw new HttpError(400, 'Ask a question.');
@@ -81,13 +86,13 @@ export async function ask(ctx: Ctx, kbId: string, question: string, user: string
   if (!S.readJson(kbPath(kbId, 'active', 'stage1.json'), null)) throw new HttpError(409, 'The wiki has no published pages yet: run a wave first.');
 
   // Live pages and their claims.
-  const pages: LivePage[] = S.list(kbPath(kbId, 'pages'))
+  const all: LivePage[] = S.list(kbPath(kbId, 'pages'))
     .map((id) => S.readJson<PageRecord>(kbPath(kbId, 'pages', id, 'page.json')))
     .filter((p) => p.activeRevision)
     .map((p) => {
       const md = S.readText(kbPath(kbId, 'pages', p.id, 'revisions', `${p.activeRevision}.md`));
       const wave = p.revisions.find((r) => r.id === p.activeRevision)?.wave ?? p.activeWave!;
-      return { id: p.id, title: p.title, module: p.module, wave, claims: [...new Set([...md.matchAll(/^\[\^([A-Za-z0-9_-]+)\]:/gm)].map((m) => m[1]))], text: md.replace(/^---[\s\S]*?---\n/, '').replace(/\n\[\^[^\]]+\]:.*$/gm, '').replace(/\[\^[^\]]+\]/g, '') };
+      return { id: p.id, title: p.title, module: p.module, client: p.client, wave, claims: [...new Set([...md.matchAll(/^\[\^([A-Za-z0-9_-]+)\]:/gm)].map((m) => m[1]))], text: md.replace(/^---[\s\S]*?---\n/, '').replace(/\n\[\^[^\]]+\]:.*$/gm, '').replace(/\[\^[^\]]+\]/g, '') };
     });
   const regs = new Map<string, { claims: Map<string, Claim>; support: Map<string, Support>; refs: Map<string, SectionRef> }>();
   const reg = (wave: string) => {
@@ -97,6 +102,10 @@ export async function ask(ctx: Ctx, kbId: string, question: string, user: string
     }
     return regs.get(wave)!;
   };
+
+  // Base product, plus the chosen client's customisation pages. Other clients' pages are never read.
+  const pages = all.filter((p) => !p.client || p.client === client);
+  const hidden = all.filter((p) => p.client && p.client !== client);
 
   // 1. Route: score pages, then modules; pick one hub.
   const qt = tokens(q);
@@ -117,6 +126,8 @@ export async function ask(ctx: Ctx, kbId: string, question: string, user: string
   const read = new Map<string, { p: LivePage; score: number; why: string }>();
   for (const x of ranked.filter((x) => x.p.module === module && x.s > 0).slice(0, 4)) read.set(x.p.id, { p: x.p, score: x.s, why: 'best match on the hub' });
   for (const x of ranked.filter((x) => x.p.module !== module && x.s > 0.8 * top).slice(0, 2)) read.set(x.p.id, { p: x.p, score: x.s, why: 'strong match in another module' });
+  // For a client: its customisation pages on the topic are always read, whatever their rank.
+  if (client) for (const x of ranked.filter((x) => x.p.client === client && x.s > 0.3 * top).slice(0, 2)) if (!read.has(x.p.id)) read.set(x.p.id, { p: x.p, score: x.s, why: `customisation for ${client}` });
   const graph = a2 ? S.readJson<{ edges: Edge[] } | null>(kbPath(kbId, 'graph', a2.wave, 'graph.json'), null) : null;
   const best = ranked[0]?.p;
   if (best && graph)
@@ -135,13 +146,16 @@ export async function ask(ctx: Ctx, kbId: string, question: string, user: string
       const sup = r.support.get(cid);
       if (!c || sup?.status === 'unsupported') continue;
       const ref = r.refs.get(c.sectionRef);
-      pool.push({ id: c.id, statement: c.statement, kind: c.kind, page: p.id, pageTitle: p.title, disputed: sup?.condition === 'sources disagree', conditional: sup?.status === 'conditional' && sup.condition !== 'sources disagree' ? sup.condition : undefined, quote: c.quote, source: ref ? `${labels.get(ref.sourceId) ?? ''} › ${ref.trail.join(' › ')}` : '' });
+      pool.push({ id: c.id, statement: c.statement, kind: c.kind, page: p.id, pageTitle: p.title, ...(p.client ? { client: p.client } : {}), disputed: sup?.condition === 'sources disagree', conditional: sup?.status === 'conditional' && sup.condition !== 'sources disagree' ? sup.condition : undefined, quote: c.quote, source: ref ? `${labels.get(ref.sourceId) ?? ''} › ${ref.trail.join(' › ')}` : '' });
     }
   }
   const cs = bm25(pool.map((e) => [...tokens(e.statement), ...tokens(e.pageTitle)]), qt);
+  const topClaim = Math.max(0, ...cs);
   const pageRank = new Map([...read.values()].map((x, i) => [x.p.id, i]));
   const evidence = pool
     .map((e, i) => ({ e, s: cs[i] }))
+    // A client's customisation on the topic comes before the standard statement it replaces or extends.
+    .map((x) => ({ ...x, s: x.e.client && x.s > 0 ? x.s + topClaim : x.s }))
     .sort((a, b) => b.s - a.s || (pageRank.get(a.e.page) ?? 9) - (pageRank.get(b.e.page) ?? 9))
     .slice(0, 30)
     .map((x) => x.e);
@@ -152,6 +166,7 @@ export async function ask(ctx: Ctx, kbId: string, question: string, user: string
 
   // 5. Code checks.
   const allowed = new Set(evidence.map((e) => e.id));
+  const byId = new Map(evidence.map((e) => [e.id, e]));
   const removed: string[] = [];
   const cited = new Set<string>();
   const keep = (line: string): string | null => {
@@ -168,7 +183,9 @@ export async function ask(ctx: Ctx, kbId: string, question: string, user: string
       if (line.trim()) removed.push(line.slice(0, 200));
       return null;
     }
-    return redact(fixed.trim());
+    // A line resting on a customisation says whose it is (code adds it when the draft does not).
+    const owner = [...fixed.matchAll(/\[\^([A-Za-z0-9_-]+)\]/g)].map((m) => byId.get(m[1])?.client).find(Boolean);
+    return redact(owner && !fixed.toLowerCase().includes(owner.toLowerCase()) ? `For ${owner}: ${fixed.trim()}` : fixed.trim());
   };
   const free = (line: string) => redact(line.replace(/\[\^[^\]]*\]/g, '').trim());
   const answer: AnswerDraft = {
@@ -181,6 +198,15 @@ export async function ask(ctx: Ctx, kbId: string, question: string, user: string
   const used = evidence.filter((e) => cited.has(e.id));
   for (const e of used.filter((e) => e.disputed)) if (!answer.caveats.some((c) => c.includes(e.statement.slice(0, 30)))) answer.caveats.push(`Sources disagree on this: "${e.statement}". See the Review inbox.`);
   for (const e of used.filter((e) => e.conditional)) answer.caveats.push(`Applies only when: ${e.conditional}.`);
+  if (used.some((e) => e.client)) answer.caveats.push(`Includes ${client}'s customisation: lines marked "For ${client}" apply to ${client} only, not to the standard product.`);
+  // Customisations of other clients on the same topic are named, never mixed in.
+  if (hidden.length && top > 0) {
+    const both = [...pages, ...hidden];
+    const sc = bm25(both.map((p) => [...tokens(p.title), ...tokens(p.title), ...tokens(p.title), ...tokens(p.text)]), qt);
+    const best = Math.max(...sc.slice(0, pages.length), 0);
+    const near = hidden.filter((_, i) => sc[pages.length + i] > 0 && sc[pages.length + i] >= 0.6 * best);
+    for (const c of [...new Set(near.map((p) => p.client!))]) answer.caveats.push(`${c} has a customisation on this topic ("${near.find((p) => p.client === c)!.title}"). This answer is ${client ? `for ${client}` : 'for the standard product'}; ask for ${c} to see theirs.`);
+  }
   if (!answer.short) {
     answer.short = 'The wiki does not answer this question.';
     if (!answer.unknown.length) answer.unknown.push(top > 0 ? 'The closest pages do not contain a verified statement that answers it.' : 'No page of the wiki matches the words of the question.');
@@ -213,6 +239,7 @@ export async function ask(ctx: Ctx, kbId: string, question: string, user: string
   const rec: AskRecord = {
     id: `q-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
     question: redact(q),
+    ...(client ? { client } : {}),
     at: new Date().toISOString(),
     user,
     provider: ctx.cfg.llm.provider,

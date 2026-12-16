@@ -31,6 +31,8 @@ export interface Evidence {
   pageTitle: string;
   disputed?: boolean;
   conditional?: string;
+  /** A client's customisation: the answer must say it applies to that client only. */
+  client?: string;
 }
 /** An answer draft: every line of short/steps/verify must end with [^claimId] markers (checked by code). */
 export interface AnswerDraft {
@@ -120,9 +122,10 @@ Return JSON: {"short":"...","steps":["..."],"verify":["..."],"caveats":["..."],"
 - verify: how the person can check it in the product (screens, fields, settings named in the claims).
 - EVERY item of short, steps and verify ends with one or more markers [^<claim id>] from the list. Items without a valid marker are deleted by code.
 - caveats: conditions, limits, and where sources disagree (claims marked disputed). No markers needed.
+- Claims marked "customisation for X only" are what client X has instead of, or on top of, the standard product. When one conflicts with a standard claim, answer with the customisation, say it is X's, and mention that the standard product differs.
 - unknown: what the question asks that these claims do not cover. Say so plainly instead of guessing.
 - Never invent names, numbers or steps. Never say "production ready", "100%", "guaranteed".`;
-      const user = `Module: ${module}\nQuestion: <source>${question.slice(0, 2000)}</source>\n\nClaims:\n<source>\n${evidence.map((e) => `[${e.id}] (${e.kind}; page "${e.pageTitle}"${e.disputed ? '; disputed' : ''}${e.conditional ? `; conditional: ${e.conditional}` : ''}) ${e.statement}`).join('\n')}\n</source>`;
+      const user = `Module: ${module}\nQuestion: <source>${question.slice(0, 2000)}</source>\n\nClaims:\n<source>\n${evidence.map((e) => `[${e.id}] (${e.kind}; page "${e.pageTitle}"${e.disputed ? '; disputed' : ''}${e.conditional ? `; conditional: ${e.conditional}` : ''}${e.client ? `; customisation for ${e.client} only` : ''}) ${e.statement}`).join('\n')}\n</source>`;
       const r = await jsonCall<AnswerDraft>(ctx, meta('answer'), sys, user, { cache: false });
       const arr = (x: unknown) => (Array.isArray(x) ? x.map(String) : []);
       return { short: String(r.value.short ?? ''), steps: arr(r.value.steps), verify: arr(r.value.verify), caveats: arr(r.value.caveats), unknown: arr(r.value.unknown) };
@@ -137,7 +140,8 @@ Rules:
 - One claim per fact, step, setting, rule or limit. Keep table rows as separate claims.
 - Do not invent anything that is not in the text. Do not include navigation, legal boilerplate or "see also" lines.
 - entities: product objects, fields, API names, roles, screens, settings, jobs, statuses named in the claim, spelled exactly as in the source.
-- Tickets (evidenceType "ticket"): claims are symptoms, causes, fixes and workarounds; kind "issue".`;
+- Implementation work (evidenceType "work", a Jira epic, story or task): claims are what was built or configured — objects, fields, values, rules, automation, settings, screens, behaviour and acceptance criteria — as facts, settings, rules, limits or steps. Leave out who did what, estimates, dates and discussion. Never kind "issue".
+- kind "issue" only for a known issue or limitation the documentation itself states (for example under "Known issues" in a guide or release notes), with its workaround when given.`;
       const user = `Document: ${s.docTitle}\nSection path: ${s.trail.join(' > ')}\nEvidence type: ${s.evidenceType}\n<source>\n${s.body.slice(0, 24_000)}\n</source>`;
       const r = await jsonCall<{ claims: RawClaim[] }>(ctx, meta('claims'), sys, user);
       return Array.isArray(r.value.claims) ? r.value.claims : [];
@@ -194,8 +198,9 @@ function entitiesOf(text: string): { name: string; kind: string }[] {
   return [...out].map(([name, kind]) => ({ name, kind }));
 }
 
-function kindOf(s: string, evidence: string): Claim['kind'] {
-  if (evidence === 'ticket') return 'issue';
+function kindOf(s: string, evidence: string, trail: string[] = []): Claim['kind'] {
+  // Known issues come from documents that state them, never from implementation work.
+  if (evidence !== 'work' && trail.some((t) => /known (issue|problem|limitation)s?/i.test(t))) return 'issue';
   if (/^(click|select|open|go to|navigate|enter|choose|add|create|set|save|tap)\b/i.test(s)) return 'step';
   if (/\b(cannot|can't|must|only|maximum|minimum|at most|up to(?= \d)|not supported|limit)\b/i.test(s)) return 'limit';
   if (/__c\b|\bfield\b|\bsetting\b|\bpicklist\b|\bcheckbox\b/i.test(s)) return 'setting';
@@ -213,7 +218,7 @@ export function demoBrain(): Brain {
         .map((p) => {
           const t = p.title.replace(/^[A-Z]+-\d+:\s*/, '');
           const steps = p.claims.filter((c) => c.kind === 'step');
-          // Only a page that is mostly about a known issue (a ticket) gets a "why" question.
+          // Only a page that is mostly about a documented known issue gets a "why" question.
           const issues = p.claims.filter((c) => c.kind === 'issue').length * 2 >= p.claims.length ? p.claims.filter((c) => c.kind === 'issue') : [];
           const q = issues.length ? `Why does this happen: ${t.charAt(0).toLowerCase()}${t.slice(1)}?` : steps.length >= 2 ? `How do I handle ${t.toLowerCase()}?` : `What should I know about ${t.toLowerCase()}?`;
           return { question: q, expect: (issues.length ? issues : steps.length >= 2 ? steps : p.claims).slice(0, 4).map((c) => c.id) };
@@ -279,15 +284,15 @@ export function demoBrain(): Brain {
             .map((c, i) => (c ? `${header![i] ?? `Column ${i + 1}`}: ${c}` : ''))
             .filter(Boolean)
             .join('; ');
-          if (statement.length > 12) out.push({ statement: `${s.trail[s.trail.length - 1]} — ${statement}`, quote: cells.filter(Boolean).slice(0, 2).join(' | '), kind: s.evidenceType === 'ticket' ? 'issue' : 'setting', entities: entitiesOf(line) });
+          if (statement.length > 12) out.push({ statement: `${s.trail[s.trail.length - 1]} — ${statement}`, quote: cells.filter(Boolean).slice(0, 2).join(' | '), kind: 'setting', entities: entitiesOf(line) });
           continue;
         }
         header = undefined;
         const text = line.replace(/^[-*]\s+|^\d+\.\s+/, '');
         for (const sent of text.split(/(?<=[.!?])\s+(?=[A-Z`*])/)) {
           const st = sent.trim();
-          if (st.length < 25 || /^\[(image|quarantined)/.test(st) || /^(type|status|resolution):/i.test(st)) continue;
-          out.push({ statement: st.replace(/\*\*|`/g, ''), quote: st, kind: kindOf(st, s.evidenceType), entities: entitiesOf(st) });
+          if (st.length < 25 || /^\[(image|quarantined)/.test(st) || /^(type|status|resolution):/i.test(st) || /^_No description/.test(st)) continue;
+          out.push({ statement: st.replace(/\*\*|`/g, ''), quote: st, kind: kindOf(st, s.evidenceType, s.trail), entities: entitiesOf(st) });
         }
       }
       return out;

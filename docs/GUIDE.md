@@ -52,12 +52,13 @@ Open the **Sources** tab. You will see four buttons.
 | **Add files** | Word (.docx), PDF, Excel (.xlsx / .csv), Markdown, text, HTML and screenshots (.png / .jpg), up to 25 MB each. For screenshots, write in **Notes** what the screen is and where it is in the app. |
 | **Add web guide** | A start URL, how many levels of links to follow, and optionally a path it must start with (like `/guide/`). Only that one website is read, nothing else. |
 | **Add Confluence** | Choose a connection, give the root page id(s) (the number after `pageId=` in the page link), the allowed spaces and how deep to go into child pages. |
-| **Add Jira** | Choose a connection and write a JQL query. Summary, description and comments are read; people's names are left out. Resolved issues become **known issues**. |
+| **Add Jira** | Implementation work: epics, stories and tasks that say what was built or configured. Choose a connection and write a JQL query (for example `project = ABC AND issuetype in (Epic, Story, Task)`). If your Jira uses an epic link field, give its id (like `customfield_10008`). Summary, description and comments are read; people's names are left out. Please do not add incident tickets here; incidents belong to the support tools. |
 
 For every source also fill:
 
 - **Module** — which module this material is about. Pick from the list or type a new one.
-- **Authority** — how much to trust it: Official documentation, Internal notes, Tickets, or Personal notes. When two sources disagree, this helps you decide.
+- **Applies to** — leave it empty when the material is about the standard (base) product. If it is one client's customisation, for example a Confluence space with that client's configuration, type the client's name. See section 8A.
+- **Authority** — how much to trust it: Official documentation, Internal notes, Implementation work, or Personal notes. When two sources disagree, this helps you decide.
 - **Label** — an optional short name.
 
 Please note: Forge Wiki only **reads** your sources. It never changes anything in Confluence, Jira or any website.
@@ -95,7 +96,23 @@ On a page:
 - "Sources disagree" means two documents say different things. Someone has to decide in the Review tab.
 - Each page keeps old **revisions**. Choose one from the list to see how the page looked before.
 
-## 8. The knowledge graph
+## 8. Jira features and planned work
+
+Each **epic** in Jira becomes one **feature page**, named like "Mobile check-in (EVT-120)". All its stories and tasks are on that page: what was built, which objects and fields it touches, the rules and the acceptance criteria. A story or task without an epic gets its own feature page.
+
+If a story is **not done yet**, its facts still appear, but marked "planned in EVT-122 (In Progress), not delivered yet". The wiki never says planned work is how the product behaves today.
+
+## 8A. Base product and client customisations
+
+Many teams have one standard product and then customise it for each client. Forge Wiki keeps these apart:
+
+- Material with **Applies to** empty describes the standard product.
+- Material with a client name (say "Contoso") gets **its own pages**, titled like "Approval threshold (Contoso)", with a note at the top: *applies to Contoso only*.
+- If Contoso's threshold is 2000 USD and the standard product says 5000 USD, this is **not** shown as "sources disagree". It is simply Contoso's customisation.
+- Glossaries, playbooks, the deep and expert views, and the live check describe the **standard product only**.
+- The **Pages** tab shows one **customisations list per client** at the bottom: everything that is different for that client, with sources.
+
+## 8B. The knowledge graph
 
 The **Knowledge graph** tab shows all pages, objects and gaps on one square screen.
 
@@ -132,12 +149,14 @@ topic has a page or a named gap), dependencies, and negative cases.
   - *expert ready, documentation only* — no live check, or it confirmed nothing;
   - *grounding blocked* — a live check is set but could not run. Fix the connection and run again.
 - The trial questions with the reviewer's marks. The wiki needs **9 out of 10** to pass.
-- The **Issue router**: describe a problem in your own words (for example "check-in does not work on the tablet") and click **Find the route**. It shows the matching known issues, the objects involved and what to check first.
+- The **Issue router** (only for known issues that your documents state, for example a "Known issues" section in a guide or release notes): describe a problem in your own words (for example "check-in does not work on the tablet") and click **Find the route**. It shows the matching known issues, the objects involved and what to check first.
 - Object families and debug playbooks per module.
 
 ## 11. Ask the wiki
 
-On the **Ask** tab, type a question in normal words. The answer:
+On the **Ask** tab, type a question in normal words. If the knowledge base has client customisations, choose **Answer for**: *the standard product* (default), or a client. For a client, the answer uses the standard product plus that client's customisations, and every line that rests on a customisation starts with "For <client>". Another client's customisation is never mixed in; the answer only tells you that one exists.
+
+The answer:
 
 - comes only from the live wiki pages, with a source for each line;
 - says clearly what the wiki does not know;
@@ -173,7 +192,7 @@ version to see what changed since the previous one: pages, facts, fields, live r
 
 ## 14. Agent access and release notes
 
-Other tools (like Forge Orgsmith) read the current version through an API. Each tool needs its own token.
+Other tools (like Forge Orgsmith) read the current version through an API. Each tool needs its own token. By default the API answers for the standard product; a tool adds `client=<name>` to include one client's customisations.
 
 To create a token (admin):
 
@@ -218,7 +237,9 @@ that tries to instruct an AI, and two sources that disagree, so you can see the 
 ## 16. Good habits
 
 - Put the **correct module** on every source. Pages, hubs and the Ask routing all depend on it.
-- Give **resolved Jira tickets** as a source. They become known issues for the issue router.
+- Give **Jira epics and stories** as a source. They tell the wiki what was actually built and configured.
+- Fill **Applies to** for every client-specific source, so customisations never pass as standard behaviour.
+- Keep known issues in your documents (a "Known issues" section or release notes). The issue router is built from them.
 - Add **screenshots with notes**; the notes tell the AI what it is looking at.
 - After each wave, look at the **Review** tab first. Decide the disagreements.
 - Mark Ask answers regularly. It is the easiest way to improve the wiki.
@@ -234,6 +255,10 @@ an AI instruction (quarantined), or it is listed as a named gap. See the Review 
 
 **The Ask answer says "documentation only". Is that wrong?** No. It means there is no live check for this knowledge
 base, so the answer is only as good as the documents.
+
+**Where do incidents and their resolutions go?** Not into Forge Wiki. The wiki is about how the product and its configuration work. Incident history belongs to the support and incident tools, which can read this wiki through the agent API.
+
+**A client's page says something different from the standard page. Which is right?** Both. The client page says what is true for that client only. Ask for that client on the Ask tab to get its answer.
 
 **I added a new document. Do other tools see it at once?** No. Run all stages, then promote a new version. Tools read
 only promoted versions.

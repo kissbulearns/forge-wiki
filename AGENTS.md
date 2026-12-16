@@ -25,7 +25,12 @@ sealed; sources are only read; and the tests that guard those rules are not to b
 6. **Versions are immutable.** `pack/build.ts` writes `kb/<id>/versions/<v>/` once, with file hashes in
    `pack.json`; nothing rewrites a promoted version. The agent API (`pack/query.ts`, `/api/pack/v1/…`) only
    reads promoted versions, never work in progress, and only with a pack token or a session.
-7. **No real names.** Use the invented products, people and objects from `src/server/demo.ts` and
+7. **Base product and client customisation stay apart.** A source may name a client (`Source.client`); its
+   claims carry the client, get their own pages (`pageKey`), are never compared for contradictions with the base
+   product, and stay out of `basePages()` (stages 3–5: glossary, enrichment, playbooks, structure, live check,
+   router, trials). Ask and the pack API include them only when a caller names that client, and label them.
+   Jira is implementation work (`evidence_type: 'work'`), never a source of known issues.
+8. **No real names.** Use the invented products, people and objects from `src/server/demo.ts` and
    `src/server/sim/`. A test fails if certain company, product or person names appear in the repository.
 
 ## Where things are

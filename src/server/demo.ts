@@ -9,7 +9,8 @@ import { writeZip } from './util/zip';
 /**
  * Seeds the demo: two invented products.
  *   "Lumen Events" — an event-management app built on Salesforce: a web guide (crawled), a .docx user guide,
- *     an .xlsx field list, a Confluence space and Jira issues (both from the built-in simulator), and a
+ *     an .xlsx field list, a Confluence space, Jira implementation work (epics and stories), one client's
+ *     customisation space ("Contoso"), all from the built-in simulator, and a
  *     simulated Salesforce org for the read-only live check in stage 4.
  *   "Ledgerline"   — an invoicing product built on .NET + SQL Server: one Markdown upload; shows the
  *     documentation-only path (no live system to check against).
@@ -88,7 +89,9 @@ export function seedDemo(ctx: Ctx, simPort: number): { kbId: string } | undefine
   addSource(ctx, kb, { kind: 'file', module: 'Events', authority: 'official', label: 'User guide (.docx)' }, 'admin', { name: 'Lumen-Events-User-Guide.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytes: makeDocx(USER_GUIDE) });
   addSource(ctx, kb, { kind: 'file', module: 'Events', authority: 'official', label: 'Event field list (.xlsx)' }, 'admin', { name: 'Event-fields.xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', bytes: makeXlsx('Event fields', FIELD_SHEET) });
   addSource(ctx, kb, { kind: 'confluence', connectionId: conn.id, rootIds: '1001', spaces: 'EVT', maxDepth: 2, module: 'Events', authority: 'internal', label: 'Events team space (Confluence)' }, 'admin');
-  addSource(ctx, kb, { kind: 'jira', connectionId: conn.id, jql: 'project = EVT AND resolution is not EMPTY', max: 50, module: 'Events', label: 'Resolved event issues (Jira)' }, 'admin');
+  addSource(ctx, kb, { kind: 'jira', connectionId: conn.id, jql: 'project = EVT AND issuetype in (Epic, Story, Task)', max: 50, epicField: 'customfield_10008', module: 'Events', label: 'Event implementation work (Jira)' }, 'admin');
+  // One client's customisation: its own pages, never mixed into the standard product.
+  addSource(ctx, kb, { kind: 'confluence', connectionId: conn.id, rootIds: '2001', spaces: 'CTS', maxDepth: 2, module: 'Events', authority: 'internal', client: 'Contoso', label: 'Contoso customisations (Confluence)' }, 'admin');
 
   const kb2 = createKb(ctx, { name: 'Ledgerline Invoicing', product: 'Ledgerline', scope: 'module', modules: ['Invoicing'], platform: 'dotnet', description: 'Invented invoicing product built on .NET and SQL Server. No live system is connected: the wiki is documentation-only.' }, 'admin');
   const md = `# Ledgerline Invoicing\n\nLedgerline creates invoices from approved orders every night at 01:00.\n\n## Invoice numbering\n\nInvoice numbers use the pattern INV-YYYY-NNNNN and restart every calendar year.\n\nA credit note always references the invoice it corrects.\n\n## Payment terms\n\nThe default payment term is 30 days and can be changed per customer in the Customer Settings screen.\n`;

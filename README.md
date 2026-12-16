@@ -8,6 +8,13 @@ Give it a whole product or a single module:
 - **Files:** Word (.docx), PDF, Excel (.xlsx / .csv), Markdown, text, HTML and screenshots;
 - **Web guides:** a start URL, how deep to follow links, an optional path prefix;
 - **Confluence and Jira:** on-premises Server / Data Center, with a Personal Access Token or user name + token.
+  Jira is read as **implementation work** (epics, stories, tasks): one feature page per epic, and work that is not
+  done yet is marked planned. Incidents do not belong in Forge Wiki.
+
+Each source is either about the **base product** or about **one client's customisation** ("Applies to"). Client
+material gets its own labelled pages and a customisation list per client; it never becomes "how the product works",
+is never treated as a contradiction of the base product, and stays out of the glossaries, maps, live check and
+expert views. Ask and the agent API answer for the standard product unless a client is chosen.
 
 It runs the stages itself, shows progress live (each step, its sub-agent lanes, the gate checks), builds a
 **square knowledge graph** that fits on one screen, and keeps versions as new material arrives.
@@ -97,7 +104,7 @@ the files on disk, footnotes and citations intact, every page on its hub.
 | Step | What it does |
 |---|---|
 | Object families | Everything known about each object in one place, with slots (definition, fields, links, values, screens, rules, known issues, negative cases, live state); empty slots show where the wiki is thin |
-| Issue router and debug playbooks | Every known issue becomes a route: symptom → page, objects involved, their live state, rules to check first. Describe a problem on the Expert tab to find its route |
+| Issue router and debug playbooks | Every known issue the documentation states (a "Known issues" section, release notes) becomes a route: symptom → page, objects involved, their live state, rules to check first. Describe a problem on the Expert tab to find its route |
 | Trial questions | 10 questions a colleague would ask, each tied to the claims a right answer must rest on; answers people marked right or partly in Ask are added as golden questions |
 | Answers and blind review | The Ask agent answers each one; a separate reviewer that sees only the question, the expected facts and the answer scores it right, partly or wrong |
 | Prompt pack | One context file per module for an AI agent: how to answer, pages to read first, the live state, and cited rules, settings, steps and known issues |
@@ -135,6 +142,10 @@ Agents read the current version through a read-only API with a per-tool token (V
 | `impact?names=Obj.Field,…` | rules, automation, must-not-happen cases and known issues a change touches |
 | `page/<id>`, `manifest` | one page with its claims; the version's manifest |
 | `claims?ids=a,b` | the current statement of each claim id, and the ids no longer in this version |
+| `customisations?client=` | one client's customisations, page by page, and the objects they touch |
+
+`search`, `object`, `impact` and `brief` answer for the standard product; add `&client=<name>` to include that
+client's customisations, each marked with the client. Object cards always list which clients customise them.
 
 Forge Orgsmith uses these during long investigations: for an incident it matches known issues and compares
 what the wiki says should happen with what the org has; for a change request it finds what already exists

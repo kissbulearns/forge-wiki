@@ -34,6 +34,17 @@ export interface Run {
   endedAt?: string;
 }
 
+/** A Jira issue read as implementation work: what was built or configured, in which feature, and whether it is delivered. */
+export interface WorkItem {
+  key: string;
+  type: string;
+  status: string;
+  /** Delivered (status category Done). Facts from work that is not done are marked planned. */
+  done: boolean;
+  /** The epic (or the issue itself when it has none): one wiki page per feature. */
+  feature: { key: string; title: string };
+  fixVersions: string[];
+}
 export interface Candidate {
   id: string;
   sourceId: string;
@@ -48,11 +59,14 @@ export interface Candidate {
   /** Scratch file with bytes fetched during discovery (non-authoritative). */
   scratch?: string;
   mime?: string;
+  /** From the source: the client this material is about; absent for the base product. */
+  client?: string;
+  work?: WorkItem;
 }
 export interface Triage {
   candidateId: string;
   publisher_authority: string;
-  evidence_type: 'guide' | 'sheet' | 'screenshot' | 'ticket' | 'notes';
+  evidence_type: 'guide' | 'sheet' | 'screenshot' | 'work' | 'notes';
   applicability_status: 'applicable' | 'out_of_scope';
   capture_eligibility: 'capture' | 'skip';
   reason?: string;
@@ -86,6 +100,8 @@ export interface SectionRef {
   slug: string;
   chars: number;
   hash: string;
+  client?: string;
+  work?: WorkItem;
 }
 export interface Claim {
   id: string;
@@ -95,6 +111,8 @@ export interface Claim {
   quote: string;
   kind: 'fact' | 'step' | 'setting' | 'rule' | 'limit' | 'issue';
   entities: { name: string; kind: string }[];
+  /** Copied from the section: a client's customisation, not base-product behaviour. */
+  client?: string;
 }
 export interface Support {
   claimId: string;
@@ -115,7 +133,8 @@ export interface PagePlan {
   pageId: string;
   module: string;
   title: string;
-  kind: 'concept' | 'issue' | 'sheet' | 'screen';
+  kind: 'concept' | 'issue' | 'sheet' | 'screen' | 'feature';
+  client?: string;
   sectionRefs: string[];
   claimIds: string[];
   parentPageId?: string;

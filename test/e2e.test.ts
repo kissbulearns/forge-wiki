@@ -92,6 +92,29 @@ test('wave 1: stages 1–5 pass, every page line is cited, the graph is active, 
     const ids = new Set([...md.matchAll(/^\[\^([^\]]+)\]:/gm)].map((m) => m[1]));
     assert.deepEqual(enforceCitations(body, ids).removed, [], p);
   }
+  // Jira is implementation work: one page per feature (epic), never a known issue; unfinished work is planned.
+  const claimsReg = reg('claims');
+  const sectionsReg = new Map(reg('sections').map((x: any) => [x.ref, x]));
+  const workClaims = claimsReg.filter((c: any) => sectionsReg.get(c.sectionRef)?.work);
+  assert.ok(workClaims.length >= 3);
+  assert.ok(workClaims.every((c: any) => c.kind !== 'issue'), 'implementation work never becomes a known issue');
+  const feature = ctx.store.readJson<any>(`kb/${kbId}/pages/events--feature-evt-120/page.json`);
+  assert.equal(feature.kind, 'feature');
+  assert.equal(feature.title, 'Mobile check-in (EVT-120)');
+  const featureMd = ctx.store.readText(`kb/${kbId}/pages/events--feature-evt-120/revisions/${feature.activeRevision}.md`);
+  assert.match(featureMd, /LE_Checked_In_At__c/);
+  assert.match(featureMd, /planned in EVT-122 \(In Progress\), not delivered yet/);
+  // A client's customisation gets its own labelled pages; its different threshold is not a contradiction.
+  const clientPages = pages.map((p) => ctx.store.readJson<any>(`kb/${kbId}/pages/${p}/page.json`)).filter((p) => p.client);
+  assert.ok(clientPages.length >= 1 && clientPages.every((p) => p.client === 'Contoso' && /\(Contoso\)$/.test(p.title)));
+  const cp = clientPages.find((p) => /Approval threshold/.test(p.title))!;
+  const cpMd = ctx.store.readText(`kb/${kbId}/pages/${cp.id}/revisions/${cp.activeRevision}.md`);
+  assert.match(cpMd, /applies to \*\*Contoso\*\* only/);
+  assert.match(cpMd, /2000 USD/);
+  for (const p of pages.filter((id) => !clientPages.some((c) => c.id === id))) {
+    const rec = ctx.store.readJson<any>(`kb/${kbId}/pages/${p}/page.json`);
+    assert.doesNotMatch(ctx.store.readText(`kb/${kbId}/pages/${p}/revisions/${rec.activeRevision}.md`), /Contoso|2000 USD|LE_Region__c/, `${p} is a base page`);
+  }
   // The demo contradiction (200 vs 250 attendees) is found and open.
   const x = reg('contradictions');
   assert.equal(x.length, 1);
@@ -110,6 +133,10 @@ test('wave 1: stages 1–5 pass, every page line is cited, the graph is active, 
   assert.ok(ctx.store.exists(`kb/${kbId}/active/stage3.json`));
   assert.ok(ctx.store.list(`kb/${kbId}/map/${run.id}/playbooks`).length >= 2);
   assert.match(ctx.store.readText(`kb/${kbId}/map/${run.id}/glossary/events.md`), /LE_Attendee__c/);
+  assert.doesNotMatch(ctx.store.readText(`kb/${kbId}/map/${run.id}/glossary/events.md`), /LE_Region__c/, 'glossaries describe the standard product');
+  const contoso = ctx.store.readText(`kb/${kbId}/map/${run.id}/clients/contoso.md`);
+  assert.match(contoso, /^# Contoso — customisations/);
+  assert.match(contoso, /2000 USD[^\n]*\[\^c[0-9a-f]{10}\]/);
   // Stage 4: deep pass active; the simulated org differs from the documents in two places, and both are found.
   assert.equal(r.gates['4'], 'PASS_WITH_GAPS');
   const D = `kb/${kbId}/deep/${run.id}`;
@@ -125,6 +152,7 @@ test('wave 1: stages 1–5 pass, every page line is cited, the graph is active, 
   assert.equal(fact(/LE_Status__c values$/)?.status, 'mismatch');
   assert.match(fact(/LE_Status__c values$/)!.detail, /Cancelled/);
   assert.equal(fact(/^LE_Checked_In_At__c$/)?.status, 'missing');
+  assert.ok(!facts.some((f) => /LE_Region__c/.test(f.subject)), 'a client customisation is not checked against the base org');
   // Every structure line cites a claim; every coverage row has a page or a gap; negative cases cite claims.
   for (const f of ctx.store.list(`${D}/structure`)) {
     const md = ctx.store.readText(`${D}/structure/${f}`);
@@ -205,6 +233,26 @@ test('promote: version 1.0 is an immutable pack; the agent API needs a token and
     assert.equal(cl.claims[0].id, someId);
     assert.match(cl.claims[0].statement, /5000 USD/);
     assert.deepEqual(cl.missing, ['no-such-claim']);
+
+    // Client scope: the standard product by default; one client's customisations only when asked for.
+    assert.deepEqual((await j('manifest')).kb.clients, ['Contoso']);
+    const ev = await j('object/LE_Event__c');
+    assert.deepEqual(ev.card.customisations, []);
+    assert.deepEqual(ev.card.customisedFor, ['Contoso']);
+    assert.ok(!ev.card.rules.some((x: any) => /2000 USD/.test(x.text)), 'a client rule is not a product rule');
+    const evC = await j('object/LE_Event__c?client=contoso');
+    assert.ok(evC.card.customisations.some((x: any) => x.client === 'Contoso' && /2000 USD/.test(x.text)));
+    assert.match(evC.scope, /Contoso/);
+    const cu = await j('customisations?client=Contoso');
+    assert.ok(cu.pages.length >= 1 && cu.objects.includes('LE_Event__c'), JSON.stringify(cu).slice(0, 300));
+    assert.equal((await fetch(`${base}/customisations?client=Nobody`, H)).status, 404);
+    const sBase = await j('search?q=approval%20threshold%20budget&k=10');
+    assert.ok(sBase.results.every((x: any) => !x.client));
+    const sC = await j('search?q=approval%20threshold%20budget&k=10&client=Contoso');
+    assert.ok(sC.results.some((x: any) => x.client === 'Contoso'));
+    const imC = await j('impact?names=LE_Event__c.LE_Budget__c&client=Contoso');
+    assert.ok(imC.impact[0].rules.some((x: any) => x.client === 'Contoso'));
+    assert.ok(!budget.impact[0].rules.some((x: any) => x.client), 'without a client, impact is the standard product');
 
     // Release notes in: only a notes token may post, and it cannot read the pack.
     const note = { ref: 'orgsmith:cs-7', title: 'CR-0007: Add the Venue field', markdown: '# CR-0007\n\nThe field LE_Event__c.LE_Venue__c (Text) was added.', tool: 'Forge Orgsmith', system: 'UAT sandbox' };
@@ -302,6 +350,18 @@ test('ask: routes to one hub, cites only verified claims, says what it does not 
   assert.equal(none.citations.length, 0);
   assert.equal(none.confidence, 'low');
   assert.ok(none.answer.unknown.length > 0);
+  // The standard product by default: another client's customisation is named, never mixed in.
+  const std = await ask(ctx, kbId, 'Which events require approval?', 'admin', { save: false });
+  assert.ok(std.citations.length > 0 && std.citations.every((c) => !/2000 USD|Contoso/.test(c.statement)), JSON.stringify(std.citations.map((c) => c.statement)));
+  assert.ok(std.answer.caveats.some((c) => /Contoso has a customisation/.test(c)), JSON.stringify(std.answer.caveats));
+  const forC = await ask(ctx, kbId, 'Which events require approval?', 'admin', { save: false, client: 'Contoso' });
+  assert.match(forC.answer.short, /^For Contoso[:,] [^\n]*2000 USD/, 'for a client, its customisation leads the answer');
+  assert.equal(forC.client, 'Contoso');
+  const cLines = [forC.answer.short, ...forC.answer.steps, ...forC.answer.verify].join('\n');
+  assert.ok(forC.citations.some((c) => /2000 USD/.test(c.statement)), JSON.stringify(forC.citations.map((c) => c.statement)));
+  assert.match(cLines, /Contoso/, 'a line resting on a customisation names the client');
+  assert.ok(forC.answer.caveats.some((c) => /Includes Contoso's customisation/.test(c)));
+  await assert.rejects(ask(ctx, kbId, 'Which events require approval?', 'admin', { client: 'Nobody' }), /No such client/);
   giveFeedback(ctx, kbId, a.id, 'right', 'matches the guide', 'admin');
   const list = listAsks(ctx, kbId);
   assert.equal(list.length, 2);

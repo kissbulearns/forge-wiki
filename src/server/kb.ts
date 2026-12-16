@@ -34,6 +34,8 @@ export interface Kb {
   scope: 'product' | 'module';
   /** For scope "module": the module. For scope "product": the modules known so far. */
   modules: string[];
+  /** Clients that have their own customisation sources (see Source.client). */
+  clients?: string[];
   platform: Platform;
   /** Optional live check in stage 4 (read-only). Absent means none configured. */
   grounding?: KbGrounding;
@@ -52,6 +54,12 @@ interface SourceBase {
   addedBy: string;
   /** Removed sources stay listed (waves refer to them) but are not used in new waves. */
   retired?: boolean;
+  /**
+   * What the source describes: absent means the base product; a name means that client's customisation
+   * (for example a Confluence space with one client's configuration). Client facts never become "how the
+   * product works": they get their own pages, labelled, and stay out of the base-product views.
+   */
+  client?: string;
   /** Sent by another tool (a release note from Forge Orgsmith). ref is the sender's id: a newer note with the same ref replaces the older. */
   origin?: { tool: string; ref: string; system?: string; at: string };
 }
@@ -59,7 +67,8 @@ export type Source =
   | (SourceBase & { kind: 'file'; fileName: string; mime: string; size: number; sha256: string; /** Caption or context, e.g. for a screenshot. */ notes?: string })
   | (SourceBase & { kind: 'url'; url: string; maxDepth: number; pathPrefix?: string })
   | (SourceBase & { kind: 'confluence'; connectionId: string; rootIds: string[]; spaces: string[]; maxDepth: number })
-  | (SourceBase & { kind: 'jira'; connectionId: string; jql: string; max: number });
+  /** Jira holds implementation work (stories, tasks, epics), not incidents. epicField: the custom field id of the epic link, if the site uses one. */
+  | (SourceBase & { kind: 'jira'; connectionId: string; jql: string; max: number; epicField?: string });
 
 const kbPath = (id: string, ...rest: string[]) => ['kb', id, ...rest].join('/');
 export { kbPath };
@@ -102,7 +111,9 @@ export function listSources(ctx: Ctx, kbId: string): Source[] {
 export function addSource(ctx: Ctx, kb: Kb, input: any, user: string, file?: { name: string; bytes: Buffer; mime: string }): Source {
   const id = `s-${crypto.randomBytes(5).toString('hex')}`;
   const module = String(input.module ?? '').trim() || (kb.scope === 'module' ? kb.modules[0] : 'General');
-  const base = { id, label: String(input.label ?? '').slice(0, 120), module: module.slice(0, 60), authority: (['official', 'internal', 'tickets', 'notes'].includes(input.authority) ? input.authority : 'official') as Authority, addedAt: new Date().toISOString(), addedBy: user };
+  const client = String(input.client ?? '').trim().slice(0, 60) || undefined;
+  if (client && !/^[\p{L}\p{N} .&'()-]+$/u.test(client)) throw new HttpError(400, 'A client name may use letters, digits, spaces and . & \' ( ) -');
+  const base = { id, ...(client ? { client } : {}), label: String(input.label ?? '').slice(0, 120), module: module.slice(0, 60), authority: (['official', 'internal', 'tickets', 'notes'].includes(input.authority) ? input.authority : 'official') as Authority, addedAt: new Date().toISOString(), addedBy: user };
   let src: Source;
   switch (input.kind) {
     case 'file': {
@@ -135,8 +146,10 @@ export function addSource(ctx: Ctx, kb: Kb, input: any, user: string, file?: { n
     }
     case 'jira': {
       const jql = String(input.jql ?? '').trim();
-      if (!jql) throw new HttpError(400, 'Give a JQL query, for example: project = ABC AND component = "Events" AND resolution is not EMPTY');
-      src = { ...base, kind: 'jira', label: base.label || `Jira: ${jql.slice(0, 60)}`, connectionId: String(input.connectionId), jql, max: Math.max(1, Math.min(500, Number(input.max ?? 100))), authority: 'tickets' };
+      if (!jql) throw new HttpError(400, 'Give a JQL query, for example: project = ABC AND issuetype in (Epic, Story, Task) AND component = "Events"');
+      const epicField = String(input.epicField ?? '').trim();
+      if (epicField && !/^customfield_\d{1,8}$/.test(epicField)) throw new HttpError(400, 'The epic link field is a custom field id such as customfield_10008.');
+      src = { ...base, kind: 'jira', label: base.label || `Jira: ${jql.slice(0, 60)}`, connectionId: String(input.connectionId), jql, max: Math.max(1, Math.min(500, Number(input.max ?? 100))), authority: 'tickets', ...(epicField ? { epicField } : {}) };
       break;
     }
     default:
@@ -145,10 +158,16 @@ export function addSource(ctx: Ctx, kb: Kb, input: any, user: string, file?: { n
   const list = listSources(ctx, kb.id);
   list.push(src);
   ctx.store.writeJson(kbPath(kb.id, 'sources.json'), list);
+  let changed = false;
   if (kb.scope === 'product' && !kb.modules.includes(src.module)) {
     kb.modules.push(src.module);
-    saveKb(ctx, kb);
+    changed = true;
   }
+  if (src.client && !(kb.clients ?? []).includes(src.client)) {
+    kb.clients = [...(kb.clients ?? []), src.client].sort();
+    changed = true;
+  }
+  if (changed) saveKb(ctx, kb);
   return src;
 }
 

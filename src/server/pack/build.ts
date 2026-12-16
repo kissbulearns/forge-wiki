@@ -28,6 +28,8 @@ import { HttpError } from '../util/misc';
  *   live.json        the live check: what it was, what it confirmed, what differs
  *   system.json      the live system's structure as read in stage 4 (no records)
  *   prompts/<module>.md  context for an AI agent
+ *   clients/<client>.md  one client's customisations (stage 3), every line cited; client facts stay out of
+ *                    object cards, rules and impact unless a caller asks for that client
  *   CHANGES.md, changes.json  what changed since the previous version
  *
  * Nothing in a pack is new knowledge: every line comes from a gated stage output.
@@ -61,6 +63,8 @@ export interface ObjectCard {
   impact: { id: string; label: string; kind: string }[];
   live: string;
   completeness?: number;
+  /** Client customisations that name this object (never mixed into the lines above). */
+  customisations: { client: string; claim: string; text: string }[];
 }
 export interface PackClaim {
   id: string;
@@ -74,10 +78,12 @@ export interface PackClaim {
   condition?: string;
   disputed: boolean;
   entities: string[];
+  /** A client's customisation; absent for the base product. */
+  client?: string;
 }
 export interface PackManifest {
   schema: typeof PACK_SCHEMA;
-  kb: { id: string; name: string; product: string; platform: string; scope: string; modules: string[] };
+  kb: { id: string; name: string; product: string; platform: string; scope: string; modules: string[]; clients?: string[] };
   version: string;
   previous: string | null;
   promotedAt: string;
@@ -149,7 +155,7 @@ export function assemble(ctx: Ctx, kbId: string): { files: Map<string, string>; 
     const status = /^status:\s*(.+)$/m.exec(fm)?.[1] ?? 'unreviewed';
     const evidence = /^evidence:\s*(.+)$/m.exec(fm)?.[1] ?? 'documentation';
     const body = md.replace(/^---[\s\S]*?---\n/, '');
-    files.set(`pages/${slugify(p.module)}/${p.id}.md`, `---\nid: ${p.id}\ntitle: ${JSON.stringify(p.title)}\nmodule: ${JSON.stringify(p.module)}\nkind: ${p.kind}\nwave: ${wave}\nstatus: ${status}\nevidence: ${evidence}\n---\n${body}`);
+    files.set(`pages/${slugify(p.module)}/${p.id}.md`, `---\nid: ${p.id}\ntitle: ${JSON.stringify(p.title)}\nmodule: ${JSON.stringify(p.module)}\nkind: ${p.kind}\n${p.client ? `client: ${JSON.stringify(p.client)}\n` : ''}wave: ${wave}\nstatus: ${status}\nevidence: ${evidence}\n---\n${body}`);
     const r = reg(wave);
     for (const id of new Set([...md.matchAll(/^\[\^([A-Za-z0-9_-]+)\]:/gm)].map((m) => m[1]))) {
       const c = r.claims.get(id);
@@ -157,7 +163,7 @@ export function assemble(ctx: Ctx, kbId: string): { files: Map<string, string>; 
       if (!c || !sup || sup.status === 'unsupported' || claimText.has(id)) continue;
       const ref = r.refs.get(c.sectionRef);
       claimText.set(id, c.statement);
-      claims.push({ id, page: p.id, module: p.module, kind: c.kind, statement: c.statement, quote: c.quote, source: ref ? `${labels.get(ref.sourceId) ?? ''} › ${ref.trail.join(' › ')}` : '', status: sup.status as 'supported' | 'conditional', ...(sup.condition ? { condition: sup.condition } : {}), disputed: sup.condition === 'sources disagree', entities: c.entities.map((e) => e.name) });
+      claims.push({ id, page: p.id, module: p.module, ...(c.client ? { client: c.client } : {}), kind: c.kind, statement: c.statement, quote: c.quote, source: ref ? `${labels.get(ref.sourceId) ?? ''} › ${ref.trail.join(' › ')}` : '', status: sup.status as 'supported' | 'conditional', ...(sup.condition ? { condition: sup.condition } : {}), disputed: sup.condition === 'sources disagree', entities: c.entities.map((e) => e.name) });
     }
   }
   files.set('claims.jsonl', claims.map((c) => JSON.stringify(c)).join('\n') + (claims.length ? '\n' : ''));
@@ -192,7 +198,8 @@ export function assemble(ctx: Ctx, kbId: string): { files: Map<string, string>; 
     // Rules often use the business word ("events with a budget above…"), not the API name: match labels too.
     const labelWords = [so?.label, ...fieldNames.map((f) => so?.fields.find((x) => x.name === f)?.label)].filter((l): l is string => !!l && l.length > 3);
     const byLabel = (c: PackClaim) => labelWords.some((l) => new RegExp(`\\b${l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(s|es)?\\b`, 'i').test(c.statement));
-    const about = claims.filter((c) => named(c) || (isRule(c) && byLabel(c)));
+    const about = claims.filter((c) => !c.client && (named(c) || (isRule(c) && byLabel(c))));
+    const custom = claims.filter((c) => c.client && (named(c) || byLabel(c)));
     const fact = (subject: string) => facts.find((f) => f.subject === subject || f.subject === `${o.name}.${subject}`);
     const docFields = fieldNames.map((fname) => {
       const sf = so?.fields.find((f) => f.name.toLowerCase() === fname.toLowerCase());
@@ -239,6 +246,7 @@ export function assemble(ctx: Ctx, kbId: string): { files: Map<string, string>; 
       impact: impactIds.map((id) => depNode.get(id)).filter((n): n is { id: string; label: string; kind: string } => !!n).slice(0, 40),
       live: snap ? worst : 'not_checked',
       ...(fam ? { completeness: fam.completeness } : {}),
+      customisations: custom.map((c) => ({ client: c.client!, claim: c.id, text: c.statement })),
     };
   });
   files.set('objects.json', JSON.stringify(cards, null, 1));
@@ -249,10 +257,11 @@ export function assemble(ctx: Ctx, kbId: string): { files: Map<string, string>; 
   files.set('live.json', JSON.stringify({ label, adapter: liveMeta.adapter ?? 'none', system: liveMeta.system ?? null, takenAt: liveMeta.takenAt ?? null, error: liveMeta.error ?? null, facts }, null, 1));
   if (snap) files.set('system.json', JSON.stringify(snap, null, 1));
   if (a[3]) files.set('coverage.json', S.readText(d('coverage.json'), '[]'));
+  if (a[2]) for (const f of S.list(kbPath(kbId, 'map', a[2].wave, 'clients'))) files.set(`clients/${f}`, S.readText(kbPath(kbId, 'map', a[2].wave, 'clients', f)));
   if (a[4]) for (const f of S.list(kbPath(kbId, 'expert', a[4].wave, 'prompts'))) files.set(`prompts/${f}`, S.readText(kbPath(kbId, 'expert', a[4].wave, 'prompts', f)));
 
   const meta = {
-    kb: { id: kb.id, name: kb.name, product: kb.product, platform: kb.platform, scope: kb.scope, modules: [...new Set([...kb.modules, ...recs.map((p) => p.module)])] },
+    kb: { id: kb.id, name: kb.name, product: kb.product, platform: kb.platform, scope: kb.scope, modules: [...new Set([...kb.modules, ...recs.map((p) => p.module)])], clients: [...new Set(recs.map((p) => p.client).filter((c): c is string => !!c))].sort() },
     waves: Object.fromEntries(a.map((m, i) => [String(i + 1), m?.wave ?? null])),
     verdicts: Object.fromEntries(a.map((m, i) => [String(i + 1), m?.verdict ?? null])),
     badge: a[4]?.badge ?? null,
